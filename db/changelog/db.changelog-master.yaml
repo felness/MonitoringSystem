@@ -1,0 +1,13 @@
+databaseChangeLog:
+  - include:
+      file: 001_init_core.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 002_pg_features.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 003_queue.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 004_source_unique.yaml
+      relativeToChangelogFile: true

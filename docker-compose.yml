@@ -1,0 +1,113 @@
+networks:
+  rm-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  kafka-data:
+
+services:
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: reputation
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - rm-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d reputation"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  liquibase:
+    image: liquibase/liquibase:4.29
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./db/changelog:/liquibase/changelog
+    working_dir: /liquibase/changelog
+    command:
+      - --url=jdbc:postgresql://postgres:5432/reputation
+      - --username=postgres
+      - --password=postgres
+      - --changeLogFile=db.changelog-master.yaml
+      - update
+    networks:
+      - rm-net
+
+  # Применяет все .sql из db/sources/ в БД после миграций
+  source-seeder:
+    image: postgres:16
+    depends_on:
+      liquibase:
+        condition: service_completed_successfully
+    volumes:
+      - ./db/sources:/sources
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: reputation
+    networks:
+      - rm-net
+    command: >
+      bash -c "
+        echo 'Waiting for PostgreSQL...';
+        until pg_isready -h postgres -U postgres; do sleep 2; done;
+        echo 'PostgreSQL ready.';
+        for f in \$$(find /sources -name '*.sql' | sort); do
+          echo \"Applying: \$$f\";
+          psql -f \$$f;
+        done;
+        echo 'All sources seeded.'
+      "
+  # apache/kafka — официальный образ, KRaft, ARM + x86
+  kafka:
+    image: apache/kafka:3.9.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_RETENTION_HOURS: 168
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    ports:
+      - "29092:29092"
+    networks:
+      - rm-net
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./infra/kafka/init-topics.sh:/init-topics.sh
+    entrypoint: ["/bin/bash", "/init-topics.sh"]
+    environment:
+      KAFKA_HOST: kafka:9092
+    networks:
+      - rm-net

@@ -1,0 +1,19 @@
+[tool.poetry]
+name = "rm-dashboard"
+version = "0.1.0"
+description = "Dashboard service: aggregates, reputation scores, news feed API"
+authors = ["fltww"]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+rm-shared = { path = "../../shared", develop = true }
+fastapi = "^0.111.0"
+uvicorn = { version = "^0.30.0", extras = ["standard"] }
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.2.0"
+pytest-asyncio = "^0.23.7"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"

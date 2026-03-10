@@ -1,0 +1,22 @@
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from shared.logging import get_logger, setup_logging
+
+setup_logging()
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("backend_starting")
+    # TODO: init DB, Kafka, etc.
+    yield
+    logger.info("backend_stopping")
+
+
+app = FastAPI(title="Reputation Monitor — backend", version="0.1.0", lifespan=lifespan)
+
+
+@app.get("/health")
+async def health() -> dict:
+    return {"status": "ok", "service": "backend"}

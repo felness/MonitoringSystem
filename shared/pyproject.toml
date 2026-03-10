@@ -1,0 +1,19 @@
+[tool.poetry]
+name = "rm-shared"
+version = "0.1.0"
+description = "Shared package: ORM models, Kafka helpers, hashing, logging"
+authors = ["fltww"]
+packages = [{ include = "shared" }]   # ← явно указываем папку shared
+
+[tool.poetry.dependencies]
+python = "^3.11"
+sqlalchemy = { version = "^2.0.30", extras = ["asyncio"] }
+asyncpg = "^0.29.0"
+pydantic = "^2.7.1"
+pydantic-settings = "^2.3.0"
+structlog = "^24.2.0"
+aiokafka = "^0.11.0"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
