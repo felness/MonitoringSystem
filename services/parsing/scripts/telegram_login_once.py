@@ -1,7 +1,7 @@
 """
 Одноразовый вход Telethon: создаёт telegram_session/rm_parsing.session.
 
-Запуск с хоста (интерактивно — код из Telegram/SMS):
+Запуск с хоста:
   cd services/parsing && poetry run python scripts/telegram_login_once.py
 
 """
