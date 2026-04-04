@@ -1,0 +1,30 @@
+databaseChangeLog:
+  - changeSet:
+      id: 009-news-ner-result
+      author: fltww
+      changes:
+        - createTable:
+            tableName: news_ner_result
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column:
+                  name: news_item_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: news_item
+                    referencedColumnNames: id
+                    foreignKeyName: fk_ner_result_news
+                    deleteCascade: true
+              - column: { name: entities, type: JSONB, defaultValueComputed: "'[]'::jsonb", constraints: { nullable: false } }
+              - column: { name: model, type: TEXT, constraints: { nullable: false } }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - addUniqueConstraint:
+            tableName: news_ner_result
+            columnNames: news_item_id
+            constraintName: uq_news_ner_result_news_item
+        - createIndex:
+            tableName: news_ner_result
+            indexName: idx_news_ner_result_created
+            columns:
+              - column: { name: created_at, descending: true }

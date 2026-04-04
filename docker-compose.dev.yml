@@ -1,10 +1,8 @@
-version: "3.9"
-
 # Запуск: docker compose -f docker-compose.yml -f docker-compose.dev.yml up
 
 networks:
   rm-net:
-    external: true   # создаётся в docker-compose.yml
+    external: true
 
 services:
 
@@ -48,6 +46,7 @@ services:
     environment:
       - SERVICE_NAME=parsing
       - SERVICE_PORT=8000
+      - TELEGRAM_SESSION_NAME=/telegram_session/rm_parsing
     ports:
       - "${PARSING_PORT:-8002}:8000"
     networks:
@@ -60,6 +59,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./services/parsing/parsing:/app/parsing
+      - ./services/parsing/telegram_session:/telegram_session
       - ./shared/shared:/shared/shared
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -77,6 +77,8 @@ services:
     environment:
       - SERVICE_NAME=analysis
       - SERVICE_PORT=8000
+      - NER_MODEL_PATH=/models/ner_model/1/model.onnx
+      - SENTIMENT_MODEL_PATH=/models/sentiment_model/1/model.onnx
     ports:
       - "${ANALYSIS_PORT:-8003}:8000"
     networks:
@@ -89,6 +91,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./services/analysis/analysis:/app/analysis
+      - ./services/analysis/analysis/models:/models
       - ./shared/shared:/shared/shared
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -140,12 +143,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
     restart: unless-stopped
     volumes:
       - ./services/alerting/alerting:/app/alerting
       - ./shared/shared:/shared/shared
+    command: uvicorn alerting.main:app --host 0.0.0.0 --port 8000 --reload
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s

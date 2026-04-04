@@ -3,7 +3,7 @@ name = "rm-shared"
 version = "0.1.0"
 description = "Shared package: ORM models, Kafka helpers, hashing, logging"
 authors = ["fltww"]
-packages = [{ include = "shared" }]   # ← явно указываем папку shared
+packages = [{ include = "shared" }]  
 
 [tool.poetry.dependencies]
 python = "^3.11"

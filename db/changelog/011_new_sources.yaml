@@ -1,0 +1,75 @@
+databaseChangeLog:
+  - changeSet:
+      id: 011-new-sources
+      author: fltww
+      changes:
+        - sql:
+            sql: |
+              INSERT INTO source (name, type, base_url, is_active, fetch_interval_sec, config)
+              VALUES
+                (
+                  'Российская газета',
+                  'rss',
+                  'https://rg.ru',
+                  true,
+                  600,
+                  '{
+                    "urls": ["https://rg.ru/xml/index.xml"],
+                    "follow_links": false,
+                    "lang": "ru"
+                  }'::jsonb
+                ),
+                (
+                  'Лента.ру',
+                  'rss',
+                  'https://lenta.ru',
+                  true,
+                  300,
+                  '{
+                    "urls": ["https://lenta.ru/rss/news"],
+                    "follow_links": false,
+                    "lang": "ru"
+                  }'::jsonb
+                ),
+                (
+                  'Forbes Russia',
+                  'rss',
+                  'https://www.forbes.ru',
+                  true,
+                  600,
+                  '{
+                    "urls": ["https://www.forbes.ru/newrss.xml"],
+                    "follow_links": false,
+                    "lang": "ru"
+                  }'::jsonb
+                ),
+                (
+                  'Газета.ру',
+                  'rss',
+                  'https://www.gazeta.ru',
+                  true,
+                  300,
+                  '{
+                    "urls": ["https://www.gazeta.ru/export/rss/lenta.xml"],
+                    "follow_links": false,
+                    "lang": "ru"
+                  }'::jsonb
+                ),
+                (
+                  'Финмаркет',
+                  'rss',
+                  'https://www.finmarket.ru',
+                  true,
+                  300,
+                  '{
+                    "urls": ["https://www.finmarket.ru/rss/news.asp"],
+                    "follow_links": false,
+                    "lang": "ru"
+                  }'::jsonb
+                )
+              ON CONFLICT (name) DO UPDATE SET
+                type             = EXCLUDED.type,
+                base_url         = EXCLUDED.base_url,
+                is_active        = EXCLUDED.is_active,
+                fetch_interval_sec = EXCLUDED.fetch_interval_sec,
+                config           = EXCLUDED.config;

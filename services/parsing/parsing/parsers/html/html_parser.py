@@ -85,7 +85,10 @@ class HtmlParser(BaseParser):
 
             if item_sel:
                 for el in soup.select(item_sel):
-                    a = el.select_one(self.config.get("link_sel") or "a")
+                    if el.name == "a":
+                        a = el
+                    else:
+                        a = el.select_one(self.config.get("link_sel") or "a")
                     if not a:
                         continue
                     href = str(a.get("href", ""))

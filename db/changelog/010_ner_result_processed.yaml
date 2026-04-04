@@ -1,0 +1,18 @@
+databaseChangeLog:
+  - changeSet:
+      id: 010-ner-result-processed
+      author: fltww
+      changes:
+        - addColumn:
+            tableName: news_ner_result
+            columns:
+              - column:
+                  name: processed_at
+                  type: TIMESTAMPTZ
+                  constraints:
+                    nullable: true
+        - createIndex:
+            tableName: news_ner_result
+            indexName: idx_news_ner_result_processed
+            columns:
+              - column: { name: processed_at }

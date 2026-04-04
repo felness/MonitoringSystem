@@ -1,19 +1,17 @@
 INSERT INTO source (name, type, base_url, is_active, fetch_interval_sec, config)
 VALUES (
     'Коммерсантъ',
-    'html',
+    'rss',
     'https://www.kommersant.ru',
     true,
     600,
     '{
-        "urls": ["https://www.kommersant.ru/section/economics"],
-        "item_sel": "article.uho",
-        "link_sel": "a.uho__link",
-        "title_sel": "h1.doc__title",
-        "text_sel": "div.doc__body",
-        "date_sel": "time",
-        "date_attr": "datetime",
+        "urls": ["https://www.kommersant.ru/RSS/news.xml"],
+        "follow_links": false,
         "lang": "ru"
     }'::jsonb
 )
-ON CONFLICT (name) DO NOTHING;
+ON CONFLICT (name) DO UPDATE SET
+    is_active = EXCLUDED.is_active,
+    type = EXCLUDED.type,
+    config = EXCLUDED.config;

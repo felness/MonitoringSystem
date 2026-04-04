@@ -1,6 +1,7 @@
 networks:
   rm-net:
     driver: bridge
+    name: rm-net
 
 volumes:
   postgres-data:
@@ -111,3 +112,68 @@ services:
       KAFKA_HOST: kafka:9092
     networks:
       - rm-net
+
+  analysis:
+    build:
+      context: .
+      dockerfile: services/analysis/Dockerfile
+    env_file:
+      - services/analysis/.env
+    environment:
+      - SERVICE_NAME=analysis
+      - SERVICE_PORT=8000
+      - NER_MODEL_PATH=/models/ner_model/1/model.onnx
+      - SENTIMENT_MODEL_PATH=/models/sentiment_model/1/model.onnx
+    ports:
+      - "${ANALYSIS_PORT:-8003}:8000"
+    networks:
+      - rm-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    volumes:
+      - ./services/analysis/analysis:/app/analysis
+      - ./shared/shared:/shared/shared
+      # ONNX-модель монтируется из хостовой машины (экспортируй один раз: python analysis/ner/export.py)
+      - ./services/analysis/analysis/models:/models
+    command: uvicorn analysis.main:app --host 0.0.0.0 --port 8000 --reload
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  parsing:
+    build:
+      context: .
+      dockerfile: services/parsing/Dockerfile
+    env_file:
+      - services/parsing/.env
+    environment:
+      - SERVICE_NAME=parsing
+      - SERVICE_PORT=8000
+      # Сессия Telethon на хосте: services/parsing/telegram_session/
+      - TELEGRAM_SESSION_NAME=/telegram_session/rm_parsing
+    ports:
+      - "${PARSING_PORT:-8002}:8000"
+    networks:
+      - rm-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    volumes:
+      - ./services/parsing/parsing:/app/parsing
+      - ./services/parsing/telegram_session:/telegram_session
+      - ./shared/shared:/shared/shared
+    command: uvicorn parsing.main:app --host 0.0.0.0 --port 8000 --reload
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3

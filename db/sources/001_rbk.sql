@@ -3,7 +3,7 @@ VALUES (
     'РБК Экономика',
     'html',
     'https://www.rbc.ru',
-    true,
+    false,
     300,
     '{
         "urls": ["https://www.rbc.ru/economics/"],
@@ -11,9 +11,10 @@ VALUES (
         "link_sel": "a.news-feed__item",
         "title_sel": "h1.article__header__title",
         "text_sel": "div.article__text",
-        "date_sel": "time.article__header__date",
-        "date_attr": "datetime",
         "lang": "ru"
     }'::jsonb
 )
-ON CONFLICT (name) DO NOTHING;
+ON CONFLICT (name) DO UPDATE SET
+    is_active = EXCLUDED.is_active,
+    type = EXCLUDED.type,
+    config = EXCLUDED.config;

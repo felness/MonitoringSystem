@@ -27,7 +27,7 @@ async def lifespan(app: FastAPI):
         cfg.database_url,
         pool_size=cfg.db_pool_size,
         max_overflow=cfg.db_max_overflow,
-        echo=(cfg.environment == "development"),
+        echo=False,
     )
     session_factory = build_session_factory(engine)
 

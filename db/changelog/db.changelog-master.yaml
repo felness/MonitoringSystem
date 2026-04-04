@@ -11,3 +11,42 @@ databaseChangeLog:
   - include:
       file: 004_source_unique.yaml
       relativeToChangelogFile: true
+  - include:
+      file: 005_users.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 006_user_company.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 007_fix_sources.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 008_vedomosti_rss.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 009_news_ner_result.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 010_ner_result_processed.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 011_new_sources.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 012_gigachat_link_log.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 013_news_sentiment.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 014_company_reputation_score.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 015_reputation_score_history.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 016_user_alert_setting.yaml
+      relativeToChangelogFile: true
+  - include:
+      file: 017_alert_notification.yaml
+      relativeToChangelogFile: true

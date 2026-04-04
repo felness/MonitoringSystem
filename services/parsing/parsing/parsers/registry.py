@@ -2,10 +2,12 @@ from typing import Any
 
 from parsing.parsers.base import BaseParser
 from parsing.parsers.html.html_parser import HtmlParser
+from parsing.parsers.rss.rss_parser import RssParser
 from parsing.parsers.telegram.telegram_parser import TelegramParser
 
 _REGISTRY: dict[str, type[BaseParser]] = {
     "html": HtmlParser,
+    "rss": RssParser,
     "telegram": TelegramParser,
 }
 

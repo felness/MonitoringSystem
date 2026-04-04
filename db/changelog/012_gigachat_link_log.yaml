@@ -1,0 +1,25 @@
+databaseChangeLog:
+  - changeSet:
+      id: 012-gigachat-link-log
+      author: fltww
+      changes:
+        - sql:
+            sql: |
+              CREATE TABLE gigachat_link_log (
+                id             BIGSERIAL PRIMARY KEY,
+                batch_id       UUID        NOT NULL,
+                chunk_index    INT         NOT NULL,
+                entities_sent  JSONB       NOT NULL,
+                companies_count INT        NOT NULL,
+                mapping_result JSONB,
+                model          TEXT        NOT NULL,
+                error          TEXT,
+                duration_ms    INT,
+                created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+              );
+
+              CREATE INDEX idx_gigachat_link_log_batch_id
+                ON gigachat_link_log (batch_id);
+
+              CREATE INDEX idx_gigachat_link_log_created_at
+                ON gigachat_link_log (created_at);

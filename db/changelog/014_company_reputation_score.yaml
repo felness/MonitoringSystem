@@ -1,0 +1,22 @@
+databaseChangeLog:
+  - changeSet:
+      id: 014-company-reputation-score
+      author: fltww
+      changes:
+        - sql:
+            sql: |
+              CREATE TABLE company_reputation_score (
+                id               BIGSERIAL    PRIMARY KEY,
+                company_id       BIGINT       NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+                score            NUMERIC(6,2) NOT NULL,   -- 0..100
+                positive_count   INT          NOT NULL DEFAULT 0,
+                negative_count   INT          NOT NULL DEFAULT 0,
+                neutral_count    INT          NOT NULL DEFAULT 0,
+                news_count       INT          NOT NULL DEFAULT 0,
+                window_days      INT          NOT NULL DEFAULT 30,
+                calculated_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+                CONSTRAINT uq_company_reputation_score UNIQUE (company_id)
+              );
+
+              CREATE INDEX idx_company_reputation_score_score
+                ON company_reputation_score (score);

@@ -6,7 +6,6 @@ authors = ["fltww"]
 
 [tool.poetry.dependencies]
 python = "^3.11"
-rm-shared = { path = "../../shared", develop = true }
 fastapi = "^0.111.0"
 uvicorn = { version = "^0.30.0", extras = ["standard"] }
 

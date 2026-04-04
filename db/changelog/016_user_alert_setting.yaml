@@ -1,0 +1,18 @@
+databaseChangeLog:
+  - changeSet:
+      id: 016-user-alert-setting
+      author: fltww
+      changes:
+        - sql:
+            sql: |
+              CREATE TABLE user_alert_setting (
+                id                      BIGSERIAL PRIMARY KEY,
+                user_id                 BIGINT NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+                score_threshold         NUMERIC(5,2) NOT NULL DEFAULT 40,
+                negative_spike_factor   NUMERIC(4,2) NOT NULL DEFAULT 2.0,
+                negative_spike_min      INT NOT NULL DEFAULT 3,
+                is_enabled              BOOLEAN NOT NULL DEFAULT true,
+                created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+                CONSTRAINT uq_user_alert_setting UNIQUE (user_id)
+              );

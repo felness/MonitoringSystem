@@ -1,0 +1,258 @@
+"""
+NER-клиент на базе ONNX Runtime с автовыбором провайдера.
+
+Порядок приоритета:
+    1. CUDAExecutionProvider       — Linux + NVIDIA GPU
+    2. CoreMLExecutionProvider     — Mac Apple Silicon (Neural Engine / GPU)
+    3. CPUExecutionProvider        — всё остальное (fallback)
+
+Модель: DeepPavlov/rubert-base-cased-ner (ONNX)
+Маппинг меток загружается из labels.json рядом с model.onnx (создаётся export.py).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import platform
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import onnxruntime as ort
+from transformers import AutoTokenizer
+
+from shared.logging import get_logger
+
+logger = get_logger(__name__)
+
+_TOKENIZER_NAME = "Davlan/bert-base-multilingual-cased-ner-hrl"
+_MAX_LEN = 128
+
+_PROVIDER_PRIORITY = [
+    "CUDAExecutionProvider",
+    "CoreMLExecutionProvider",
+    "CPUExecutionProvider",
+]
+
+
+def _select_providers() -> list[str | tuple]:
+    """Выбирает лучший доступный провайдер + CPU как fallback."""
+    available = set(ort.get_available_providers())
+
+    for preferred in _PROVIDER_PRIORITY:
+        if preferred in available:
+            providers: list[str | tuple] = [preferred]
+            if preferred != "CPUExecutionProvider":
+                providers.append("CPUExecutionProvider")
+            logger.info(
+                "ner_provider_selected",
+                provider=preferred,
+                platform=platform.system(),
+                machine=platform.machine(),
+            )
+            return providers
+
+    return ["CPUExecutionProvider"]
+
+
+def _load_entity_label_ids(labels_path: Path) -> tuple[set[int], set[int]]:
+    """Читает labels.json и возвращает (b_entity_ids, i_entity_ids).
+
+    Принимает оба тега B-ORG и B-LOC, так как мультиязычная модель
+    Davlan/bert-base-multilingual-cased-ner-hrl часто тегирует русские
+    организации как LOC вместо ORG.
+    """
+    with open(labels_path, encoding="utf-8") as f:
+        id2label: dict[str, str] = json.load(f)
+    b_ids = {
+        int(k) for k, v in id2label.items()
+        if v.startswith("B-ORG") or v.startswith("B-LOC")
+    }
+    i_ids = {
+        int(k) for k, v in id2label.items()
+        if v.startswith("I-ORG") or v.startswith("I-LOC")
+    }
+    return b_ids, i_ids
+
+
+_MIN_ENTITY_LEN = 3   # минимальная длина сущности в символах
+
+_STOPLIST: set[str] = {
+    "МОСКВА", "ОСКВА", "ОСКВ", "РФ", "России", "России.", "Россия",
+    "РИА Новости", "РИА", "Интерфакс", "ТАСС",
+    "Москва", "москва",
+}
+
+
+def _extract_orgs(
+    tokens: list[str],
+    label_ids: list[int],
+    b_entity: set[int],
+    i_entity: set[int],
+) -> list[str]:
+    """Собирает ORG-сущности в строки с дедупликацией."""
+    orgs: list[str] = []
+    current: list[str] = []
+
+    for tok, lid in zip(tokens, label_ids):
+        if tok in ("[CLS]", "[SEP]", "[PAD]"):
+            if current:
+                orgs.append("".join(current))
+                current = []
+            continue
+
+        if lid in b_entity:
+            if current:
+                orgs.append("".join(current))
+            current = [tok.lstrip("#")]
+        elif lid in i_entity and current:
+            current.append(tok[2:] if tok.startswith("##") else " " + tok)
+        else:
+            if current:
+                orgs.append("".join(current))
+                current = []
+
+    if current:
+        orgs.append("".join(current))
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for org in orgs:
+        org = org.strip()
+        if not org or len(org) < _MIN_ENTITY_LEN:
+            continue
+        if org in _STOPLIST:
+            continue
+        if org not in seen:
+            seen.add(org)
+            result.append(org)
+    return result
+
+
+class NerClient:
+    """
+    Async-safe NER-клиент на основе ONNX Runtime.
+
+    Синхронный инференс выполняется в ThreadPoolExecutor,
+    чтобы не блокировать asyncio event loop.
+
+    Использование:
+        client = NerClient(model_path="/models/ner_model/1/model.onnx")
+        await client.setup()
+
+        results = await client.predict_batch(["Газпром отчитался", "Лукойл растёт"])
+        # [["Газпром"], ["Лукойл"]]
+
+        await client.close()
+    """
+
+    def __init__(
+        self,
+        model_path: str | Path,
+        max_len: int = _MAX_LEN,
+        executor_workers: int = 2,
+        inter_op_threads: int = 1,
+        intra_op_threads: int = 4,
+    ) -> None:
+        self._model_path = str(model_path)
+        self._max_len = max_len
+        self._executor = ThreadPoolExecutor(
+            max_workers=executor_workers,
+            thread_name_prefix="ner",
+        )
+        self._inter_op_threads = inter_op_threads
+        self._intra_op_threads = intra_op_threads
+        self._tokenizer: Any = None
+        self._session: ort.InferenceSession | None = None
+        self._b_entity: set[int] = set()
+        self._i_entity: set[int] = set()
+
+    async def setup(self) -> None:
+        """Загружает токенизатор и инициализирует ONNX Runtime сессию.
+        Вызывать один раз при старте приложения (в lifespan).
+        """
+        loop = asyncio.get_running_loop()
+
+        def _load() -> tuple:
+            tokenizer = AutoTokenizer.from_pretrained(_TOKENIZER_NAME)
+
+            sess_opts = ort.SessionOptions()
+            sess_opts.inter_op_num_threads = self._inter_op_threads
+            sess_opts.intra_op_num_threads = self._intra_op_threads
+            sess_opts.graph_optimization_level = (
+                ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            )
+
+            providers = _select_providers()
+            session = ort.InferenceSession(
+                self._model_path,
+                sess_options=sess_opts,
+                providers=providers,
+            )
+
+            labels_path = Path(self._model_path).parent / "labels.json"
+            b_entity, i_entity = _load_entity_label_ids(labels_path)
+            return tokenizer, session, b_entity, i_entity
+
+        logger.info("ner_client_loading", model_path=self._model_path)
+        self._tokenizer, self._session, self._b_entity, self._i_entity = (
+            await loop.run_in_executor(self._executor, _load)
+        )
+        logger.info(
+            "ner_client_ready",
+            model_path=self._model_path,
+            b_org_ids=sorted(self._b_entity),
+            i_org_ids=sorted(self._i_entity),
+        )
+
+    async def close(self) -> None:
+        self._executor.shutdown(wait=False)
+        logger.info("ner_client_closed")
+
+    async def predict_batch(self, texts: list[str]) -> list[list[str]]:
+        """
+        Запускает NER на батче текстов.
+        Возвращает список найденных организаций для каждого текста.
+        """
+        if not texts:
+            return []
+        if self._session is None or self._tokenizer is None:
+            raise RuntimeError("NerClient.setup() was not called")
+
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor, self._predict_sync, texts
+        )
+
+    # ── private ──────────────────────────────────────────────────────────
+
+    def _predict_sync(self, texts: list[str]) -> list[list[str]]:
+        enc = self._tokenizer(
+            texts,
+            return_tensors="np",
+            padding="max_length",
+            max_length=self._max_len,
+            truncation=True,
+        )
+
+        outputs = self._session.run(
+            output_names=["logits"],
+            input_feed={
+                "input_ids":      enc["input_ids"].astype(np.int64),
+                "attention_mask": enc["attention_mask"].astype(np.int64),
+            },
+        )
+
+        logits = outputs[0]                   # (batch, seq, 9)
+        label_ids = logits.argmax(axis=-1)    # (batch, seq)
+
+        results: list[list[str]] = []
+        for i, input_ids_row in enumerate(enc["input_ids"]):
+            tokens = self._tokenizer.convert_ids_to_tokens(input_ids_row)
+            orgs = _extract_orgs(
+                tokens, label_ids[i].tolist(), self._b_entity, self._i_entity
+            )
+            results.append(orgs)
+
+        return results
