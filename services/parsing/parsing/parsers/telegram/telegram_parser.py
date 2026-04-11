@@ -80,6 +80,22 @@ class TelegramParser(BaseParser):
             except Exception as exc:
                 logger.error("telegram_error", channel=channel, error=str(exc))
 
+        # Сохраняем max message_id для следующего запуска
+        if items:
+            max_msg_id = max(
+                int(item.raw_payload.get("message_id", 0))
+                for item in items
+                if item.raw_payload.get("message_id")
+            )
+            if max_msg_id > min_id:
+                self.config_updates["min_id"] = max_msg_id
+                logger.info(
+                    "telegram_min_id_updated",
+                    source_id=self.source_id,
+                    old_min_id=min_id,
+                    new_min_id=max_msg_id,
+                )
+
         logger.info("telegram_done", source_id=self.source_id, count=len(items))
         return items
 

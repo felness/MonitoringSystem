@@ -22,6 +22,7 @@ class BaseParser(ABC):
     def __init__(self, source_id: int, source_config: dict[str, Any]) -> None:
         self.source_id = source_id
         self.config = source_config
+        self.config_updates: dict[str, Any] = {}
 
     @abstractmethod
     async def fetch(self) -> list[ParsedItem]: ...

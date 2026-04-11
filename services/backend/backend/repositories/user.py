@@ -16,12 +16,6 @@ class UserRepository:
         result = await self.db.execute(select(AppUser).where(AppUser.id == user_id))
         return result.scalar_one_or_none()
 
-    async def get_by_verification_token(self, token: str) -> AppUser | None:
-        result = await self.db.execute(
-            select(AppUser).where(AppUser.email_verification_token == token)
-        )
-        return result.scalar_one_or_none()
-
     async def create(self, **kwargs) -> AppUser:
         user = AppUser(**kwargs)
         self.db.add(user)

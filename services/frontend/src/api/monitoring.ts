@@ -60,4 +60,6 @@ export const monitoringApi = {
     api.get<ScoreHistoryPoint[]>(`/monitoring/${id}/history`, { params: { days } }),
   generateReport: (id: number, windowDays = 7) =>
     api.post<ReportResponse>(`/monitoring/${id}/report`, { window_days: windowDays }),
+  exportPdf: (id: number, windowDays = 7) =>
+    api.post(`/monitoring/${id}/report/pdf`, { window_days: windowDays }, { responseType: "blob" }),
 };

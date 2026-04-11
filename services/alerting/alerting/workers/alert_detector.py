@@ -8,6 +8,7 @@ AlertDetector — фоновый воркер обнаружения репут�
                       и при этом >= negative_spike_min (default 3)
 
 Дедупликация: одно уведомление на (user, company, alert_type) за 24 часа.
+При создании алерта дополнительно отправляется email на адрес пользователя.
 """
 from __future__ import annotations
 
@@ -17,15 +18,24 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from alerting.channels.email import EmailChannel
 from shared.logging import get_logger
 
 logger = get_logger(__name__)
 
 
 class AlertDetector:
-    def __init__(self, session_factory: async_sessionmaker, poll_interval: int = 300) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker,
+        poll_interval: int = 300,
+        email_channel: EmailChannel | None = None,
+        ws_manager=None,
+    ) -> None:
         self._factory = session_factory
         self._poll_interval = poll_interval
+        self._email = email_channel
+        self._ws = ws_manager
         self._task: asyncio.Task | None = None
         self._running = False
 
@@ -72,11 +82,13 @@ class AlertDetector:
                     c.name        AS company_name,
                     crs.score     AS current_score,
                     uas.score_threshold,
-                    uas.is_enabled
+                    uas.is_enabled,
+                    au.email      AS user_email
                 FROM user_company uc
                 JOIN company c ON c.id = uc.company_id AND c.is_active = true
                 JOIN company_reputation_score crs ON crs.company_id = uc.company_id
                 JOIN user_alert_setting uas ON uas.user_id = uc.user_id
+                JOIN app_user au ON au.id = uc.user_id
                 WHERE uas.is_enabled = true
                   AND crs.score < uas.score_threshold
             ),
@@ -96,6 +108,14 @@ class AlertDetector:
         rows = result.all()
 
         for row in rows:
+            title = f"Низкий репутационный скор: {row.company_name}"
+            message = (
+                f"Репутационный скор компании \u00ab{row.company_name}\u00bb "
+                f"упал до {float(row.current_score):.1f} "
+                f"(порог: {float(row.score_threshold):.0f}). "
+                "Рекомендуем проверить последние новости."
+            )
+
             insert_sql = text("""
                 INSERT INTO alert_notification
                     (user_id, company_id, alert_type, title, message)
@@ -106,13 +126,8 @@ class AlertDetector:
             await session.execute(insert_sql, {
                 "user_id": row.user_id,
                 "company_id": row.company_id,
-                "title": f"⚠️ Низкий репутационный скор: {row.company_name}",
-                "message": (
-                    f"Репутационный скор компании «{row.company_name}» "
-                    f"упал до {float(row.current_score):.1f} "
-                    f"(порог: {float(row.score_threshold):.0f}). "
-                    "Рекомендуем проверить последние новости."
-                ),
+                "title": title,
+                "message": message,
             })
             logger.info(
                 "alert_created",
@@ -121,6 +136,27 @@ class AlertDetector:
                 company=row.company_name,
                 score=float(row.current_score),
             )
+
+            # Отправка email
+            if self._email:
+                await self._email.send_alert(
+                    user_email=row.user_email,
+                    alert_type="score_drop",
+                    title=title,
+                    message=message,
+                    company_name=row.company_name,
+                )
+
+            # WebSocket push
+            if self._ws:
+                await self._ws.send_alert(
+                    user_id=row.user_id,
+                    alert_type="score_drop",
+                    title=title,
+                    message=message,
+                    company_name=row.company_name,
+                    company_id=row.company_id,
+                )
 
     async def _check_negative_spikes(self, session) -> None:
         """
@@ -165,12 +201,14 @@ class AlertDetector:
                     COALESCE(n7.avg_per_day, 0) AS avg_per_day,
                     uas.negative_spike_factor,
                     uas.negative_spike_min,
-                    uas.is_enabled
+                    uas.is_enabled,
+                    au.email           AS user_email
                 FROM user_company uc
                 JOIN company c ON c.id = uc.company_id AND c.is_active = true
                 JOIN neg_24h n24 ON n24.company_id = uc.company_id
                 LEFT JOIN neg_7d n7 ON n7.company_id = uc.company_id
                 JOIN user_alert_setting uas ON uas.user_id = uc.user_id
+                JOIN app_user au ON au.id = uc.user_id
                 WHERE uas.is_enabled = true
                   AND n24.cnt_24h >= uas.negative_spike_min
                   AND (
@@ -194,6 +232,14 @@ class AlertDetector:
         rows = result.all()
 
         for row in rows:
+            title = f"Всплеск негативных новостей: {row.company_name}"
+            message = (
+                f"За последние 24 часа зафиксировано {row.cnt_24h} негативных "
+                f"упоминаний компании \u00ab{row.company_name}\u00bb \u2014 "
+                f"в {float(row.negative_spike_factor):.0f}x выше обычного. "
+                "Рекомендуем проверить источники."
+            )
+
             insert_sql = text("""
                 INSERT INTO alert_notification
                     (user_id, company_id, alert_type, title, message)
@@ -204,13 +250,8 @@ class AlertDetector:
             await session.execute(insert_sql, {
                 "user_id": row.user_id,
                 "company_id": row.company_id,
-                "title": f"🔴 Всплеск негативных новостей: {row.company_name}",
-                "message": (
-                    f"За последние 24 часа зафиксировано {row.cnt_24h} негативных "
-                    f"упоминаний компании «{row.company_name}» — "
-                    f"в {float(row.negative_spike_factor):.0f}x выше обычного. "
-                    "Рекомендуем проверить источники."
-                ),
+                "title": title,
+                "message": message,
             })
             logger.info(
                 "alert_created",
@@ -219,3 +260,24 @@ class AlertDetector:
                 company=row.company_name,
                 cnt_24h=row.cnt_24h,
             )
+
+            # Отправка email
+            if self._email:
+                await self._email.send_alert(
+                    user_email=row.user_email,
+                    alert_type="negative_spike",
+                    title=title,
+                    message=message,
+                    company_name=row.company_name,
+                )
+
+            # WebSocket push
+            if self._ws:
+                await self._ws.send_alert(
+                    user_id=row.user_id,
+                    alert_type="negative_spike",
+                    title=title,
+                    message=message,
+                    company_name=row.company_name,
+                    company_id=row.company_id,
+                )

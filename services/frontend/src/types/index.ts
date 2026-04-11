@@ -15,7 +15,6 @@ export interface User {
   legal_address: string | null;
   contact_person: string | null;
   position: string | null;
-  is_email_verified: boolean;
   created_at: string;
 }
 

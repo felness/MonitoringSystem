@@ -28,6 +28,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from analysis.repositories.news_company_link_repo import NewsCompanyLinkRepository
+from shared.circuit_breaker import CircuitBreaker, CircuitOpenError
 from shared.db.models import Company, CompanyAlias, GigachatLinkLog, NewsNerResult
 from shared.logging import get_logger
 
@@ -113,8 +114,19 @@ async def _gigachat_match(
     semaphore: asyncio.Semaphore,
     entities: list[str],
     companies: list[dict],   # [{id, name, aliases}]
+    breaker: CircuitBreaker | None = None,
 ) -> GigaChatResult:
     """Отправляет запрос к GigaChat и возвращает GigaChatResult с маппингом и метаданными."""
+    # Circuit breaker — мгновенный отказ если API лежит
+    if breaker and not breaker.allow_request():
+        retry = breaker.time_until_retry()
+        logger.warning("gigachat_circuit_open", retry_after=f"{retry:.0f}s", entities_count=len(entities))
+        return GigaChatResult(
+            mapping={ent: None for ent in entities},
+            duration_ms=0,
+            error=f"Circuit breaker OPEN, retry after {retry:.0f}s",
+        )
+
     companies_text = "\n".join(
         f"  {c['id']}. {c['name']}"
         + (f" (псевдонимы: {', '.join(c['aliases'])})" if c["aliases"] else "")
@@ -139,10 +151,14 @@ async def _gigachat_match(
             raw = response.content.strip()
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.DOTALL)
             mapping = json.loads(raw)
+            if breaker:
+                breaker.record_success()
             return GigaChatResult(mapping=mapping, duration_ms=duration_ms)
         except Exception as e:
             duration_ms = int((time.monotonic() - t0) * 1000)
             error_msg = str(e)
+            if breaker:
+                breaker.record_failure()
             logger.warning("gigachat_match_failed", error=error_msg, entities=entities)
             return GigaChatResult(
                 mapping={ent: None for ent in entities},
@@ -179,6 +195,9 @@ class CompanyLinker:
         self._confidence_gigachat = confidence_gigachat
         self._company_cache_ttl = company_cache_ttl
         self._semaphore = asyncio.Semaphore(gigachat_concurrency)
+        self._breaker = CircuitBreaker(
+            name="gigachat-linker", failure_threshold=3, recovery_timeout=60.0,
+        )
         self._llm: GigaChat | None = None
         self._task: asyncio.Task | None = None
         self._running = False
@@ -315,7 +334,7 @@ class CompanyLinker:
             )
 
             chunk_results = await asyncio.gather(
-                *[_gigachat_match(self._llm, self._semaphore, chunk, company_data) for chunk in chunks],
+                *[_gigachat_match(self._llm, self._semaphore, chunk, company_data, self._breaker) for chunk in chunks],
                 return_exceptions=True,
             )
 

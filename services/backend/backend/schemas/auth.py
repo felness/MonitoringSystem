@@ -61,7 +61,6 @@ class UserResponse(BaseModel):
     legal_address: str | None = None
     contact_person: str | None = None
     position: str | None = None
-    is_email_verified: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}

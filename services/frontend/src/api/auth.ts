@@ -21,15 +21,9 @@ export const authApi = {
   refresh: (refreshToken: string) =>
     api.post<TokenResponse>("/auth/refresh", { refresh_token: refreshToken }),
 
-  verifyEmail: (token: string) =>
-    api.post<{ message: string }>(`/auth/verify-email?token=${token}`),
-
   getMe: () =>
     api.get<User>("/auth/me"),
 
   updateProfile: (data: UpdateProfileData) =>
     api.patch<User>("/auth/me", data),
-
-  resendVerification: () =>
-    api.post<{ message: string }>("/auth/resend-verification"),
 };

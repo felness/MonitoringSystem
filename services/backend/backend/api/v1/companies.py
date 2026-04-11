@@ -169,6 +169,19 @@ async def bulk_import_companies(
         )
 
     content = await file.read()
+
+    # Проверка размера (макс. 5 МБ)
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Файл слишком большой. Максимальный размер: 5 МБ",
+        )
+
+    if len(content) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Файл пустой",
+        )
     try:
         raw_rows = _parse_rows(content, filename)
     except Exception:

@@ -48,6 +48,7 @@ export default function MonitoringPage() {
   const [companies, setCompanies] = useState<MonitoringCompany[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -57,13 +58,44 @@ export default function MonitoringPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const filtered = companies.filter((c) => {
+    if (!search.trim()) return true;
+    const q = search.toLowerCase();
+    return c.name.toLowerCase().includes(q) || c.inn.includes(q);
+  });
+
   return (
     <div className="p-6 lg:p-8">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold text-slate-900">Мониторинг</h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Репутационный скор и тональность упоминаний по вашим компаниям
-        </p>
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Мониторинг</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Репутационный скор и тональность упоминаний по вашим компаниям
+          </p>
+        </div>
+        {companies.length > 1 && (
+          <div className="relative w-full sm:w-64">
+            <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                 fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+            </svg>
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Поиск по названию или ИНН..."
+              className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-8 pr-8 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+            />
+            {search && (
+              <button onClick={() => setSearch("")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -89,9 +121,19 @@ export default function MonitoringPage() {
             Перейти к компаниям
           </Button>
         </Card>
+      ) : filtered.length === 0 ? (
+        <Card className="py-12 text-center">
+          <p className="text-sm text-slate-500">
+            Нет компаний по запросу{" "}
+            <span className="font-medium text-slate-700">«{search}»</span>
+          </p>
+          <button onClick={() => setSearch("")} className="mt-2 text-xs text-indigo-600 hover:underline">
+            Сбросить поиск
+          </button>
+        </Card>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {companies.map((c) => (
+          {filtered.map((c) => (
             <Card key={c.company_id} className="flex flex-col gap-4">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">

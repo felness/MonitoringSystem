@@ -25,6 +25,7 @@ export default defineConfig({
         target: process.env.VITE_ALERTING_TARGET || "http://localhost:8005",
         changeOrigin: true,
         rewrite: (path: string) => path.replace(/^\/alerting/, ""),
+        ws: true,
       },
     },
   },

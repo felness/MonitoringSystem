@@ -1,4 +1,3 @@
-import secrets
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -15,7 +14,6 @@ from backend.core.security import (
 from backend.repositories.user import UserRepository
 from backend.schemas.auth import (
     LoginRequest,
-    MessageResponse,
     RefreshRequest,
     RegisterIndividualRequest,
     RegisterLegalEntityRequest,
@@ -23,7 +21,6 @@ from backend.schemas.auth import (
     UpdateProfileRequest,
     UserResponse,
 )
-from backend.services.email import send_verification_email
 from shared.db.models import AppUser
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -39,7 +36,6 @@ async def register_individual(
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
-    token = secrets.token_urlsafe(32)
     user = await repo.create(
         email=body.email,
         password_hash=hash_password(body.password),
@@ -48,10 +44,8 @@ async def register_individual(
         last_name=body.last_name,
         patronymic=body.patronymic,
         phone=body.phone,
-        email_verification_token=token,
-        email_verification_sent_at=datetime.now(timezone.utc),
+        is_email_verified=True,
     )
-    send_verification_email(user.email, token)
     return user
 
 
@@ -65,7 +59,6 @@ async def register_legal_entity(
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
-    token = secrets.token_urlsafe(32)
     user = await repo.create(
         email=body.email,
         password_hash=hash_password(body.password),
@@ -78,10 +71,8 @@ async def register_legal_entity(
         contact_person=body.contact_person,
         position=body.position,
         phone=body.phone,
-        email_verification_token=token,
-        email_verification_sent_at=datetime.now(timezone.utc),
+        is_email_verified=True,
     )
-    send_verification_email(user.email, token)
     return user
 
 
@@ -121,21 +112,6 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     )
 
 
-@router.post("/verify-email", response_model=MessageResponse)
-async def verify_email(token: str, db: AsyncSession = Depends(get_db)):
-    repo = UserRepository(db)
-    user = await repo.get_by_verification_token(token)
-
-    if not user:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid verification token")
-
-    if user.is_email_verified:
-        return MessageResponse(message="Email already verified")
-
-    await repo.update_user(user.id, is_email_verified=True, email_verification_token=None)
-    return MessageResponse(message="Email verified successfully")
-
-
 @router.get("/me", response_model=UserResponse)
 async def get_me(current_user: AppUser = Depends(get_current_user)):
     return current_user
@@ -157,17 +133,3 @@ async def update_me(
     return user
 
 
-@router.post("/resend-verification", response_model=MessageResponse)
-async def resend_verification(current_user: AppUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    if current_user.is_email_verified:
-        return MessageResponse(message="Email already verified")
-
-    repo = UserRepository(db)
-    token = secrets.token_urlsafe(32)
-    await repo.update_user(
-        current_user.id,
-        email_verification_token=token,
-        email_verification_sent_at=datetime.now(timezone.utc),
-    )
-    send_verification_email(current_user.email, token)
-    return MessageResponse(message="Verification email sent")

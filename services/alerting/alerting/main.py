@@ -4,9 +4,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from alerting.api.v1.notifications import router as notifications_router
+from alerting.api.v1.ws import router as ws_router
+from alerting.channels.email import EmailChannel
 from alerting.core.config import get_config
 from alerting.core.dependencies import get_session_factory, init_db
 from alerting.workers.alert_detector import AlertDetector
+from alerting.ws_manager import ws_manager
 from shared.db.session import build_engine, build_session_factory
 from shared.logging import get_logger, setup_logging
 
@@ -25,7 +28,22 @@ async def lifespan(app: FastAPI):
     init_db(engine, factory)
     logger.info("alerting_starting")
 
-    _detector = AlertDetector(factory, poll_interval=config.alert_poll_interval_sec)
+    email_channel = EmailChannel(
+        smtp_host=config.smtp_host,
+        smtp_port=config.smtp_port,
+        smtp_use_tls=config.smtp_use_tls,
+        smtp_user=config.smtp_user,
+        smtp_password=config.smtp_password,
+        smtp_from_email=config.smtp_from_email,
+        smtp_from_name=config.smtp_from_name,
+    )
+
+    _detector = AlertDetector(
+        factory,
+        poll_interval=config.alert_poll_interval_sec,
+        email_channel=email_channel,
+        ws_manager=ws_manager,
+    )
     await _detector.start()
 
     yield
@@ -46,6 +64,7 @@ app.add_middleware(
 )
 
 app.include_router(notifications_router)
+app.include_router(ws_router)
 
 
 @app.get("/health")

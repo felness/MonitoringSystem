@@ -5,8 +5,6 @@ import ProtectedRoute from "@/components/ProtectedRoute";
 import Layout from "@/components/Layout";
 import LoginPage from "@/pages/auth/LoginPage";
 import RegisterPage from "@/pages/auth/RegisterPage";
-import RegisterSuccessPage from "@/pages/auth/RegisterSuccessPage";
-import VerifyEmailPage from "@/pages/auth/VerifyEmailPage";
 import CabinetPage from "@/pages/cabinet/CabinetPage";
 import ProfilePage from "@/pages/cabinet/ProfilePage";
 import CompaniesPage from "@/pages/cabinet/CompaniesPage";
@@ -31,8 +29,6 @@ export default function App() {
         {/* Public */}
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
-        <Route path="/register-success" element={<RegisterSuccessPage />} />
-        <Route path="/verify-email" element={<VerifyEmailPage />} />
 
         {/* Protected — Cabinet */}
         <Route

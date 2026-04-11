@@ -25,6 +25,17 @@ class SourceRepository:
             await self._s.execute(select(Source).where(Source.id == source_id))
         ).scalar_one_or_none()
 
+    async def update_config(self, source_id: int, patch: dict[str, Any]) -> None:
+        """Обновляет отдельные ключи в source.config (JSONB merge)."""
+        source = await self.get(source_id)
+        if source is None:
+            return
+        cfg = dict(source.config or {})
+        cfg.update(patch)
+        await self._s.execute(
+            update(Source).where(Source.id == source_id).values(config=cfg)
+        )
+
 
 class FetchRunRepository:
     def __init__(self, session: AsyncSession) -> None:

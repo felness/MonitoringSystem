@@ -66,7 +66,7 @@ export default function RegisterPage() {
           phone: phone || undefined,
         });
       }
-      navigate("/register-success");
+      navigate("/login");
     } catch {
       // error handled by store
     }

@@ -14,6 +14,7 @@ export default function CompaniesPage() {
   const [newName, setNewName] = useState("");
   const [newInn, setNewInn] = useState("");
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState(false);
@@ -61,10 +62,33 @@ export default function CompaniesPage() {
     setDeletingId(null);
   };
 
+  const ALLOWED_EXTENSIONS = [".csv", ".xlsx"];
+  const MAX_FILE_SIZE_MB = 5;
+
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = "";
+
+    // Проверка расширения
+    const ext = file.name.substring(file.name.lastIndexOf(".")).toLowerCase();
+    if (!ALLOWED_EXTENSIONS.includes(ext)) {
+      setError(`Неподдерживаемый формат файла «${ext}». Загрузите файл .csv или .xlsx`);
+      return;
+    }
+
+    // Проверка размера
+    if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+      setError(`Файл слишком большой (${(file.size / 1024 / 1024).toFixed(1)} МБ). Максимум ${MAX_FILE_SIZE_MB} МБ`);
+      return;
+    }
+
+    // Проверка что файл не пустой
+    if (file.size === 0) {
+      setError("Файл пустой. Загрузите файл с данными");
+      return;
+    }
+
     setImporting(true);
     setImportResult(null);
     setError(null);
@@ -80,16 +104,45 @@ export default function CompaniesPage() {
     setImporting(false);
   };
 
+  const filtered = companies.filter((c) => {
+    if (!search.trim()) return true;
+    const q = search.toLowerCase();
+    return c.name.toLowerCase().includes(q) || c.inn.includes(q);
+  });
+
   return (
     <div className="p-6 lg:p-8">
-      <div className="mb-8 flex items-center justify-between">
+      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Компании</h1>
           <p className="mt-1 text-sm text-slate-500">
             Компании для мониторинга репутации
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {companies.length > 1 && (
+            <div className="relative">
+              <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                   fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+              </svg>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск..."
+                className="w-44 rounded-lg border border-slate-200 bg-white py-2 pl-8 pr-7 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+              />
+              {search && (
+                <button onClick={() => setSearch("")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -222,9 +275,19 @@ export default function CompaniesPage() {
             + Добавить первую компанию
           </Button>
         </Card>
+      ) : filtered.length === 0 ? (
+        <Card className="py-12 text-center">
+          <p className="text-sm text-slate-500">
+            Нет компаний по запросу{" "}
+            <span className="font-medium text-slate-700">«{search}»</span>
+          </p>
+          <button onClick={() => setSearch("")} className="mt-2 text-xs text-indigo-600 hover:underline">
+            Сбросить поиск
+          </button>
+        </Card>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {companies.map((c) => (
+          {filtered.map((c) => (
             <Card key={c.id}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">

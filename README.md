@@ -1,190 +1,354 @@
 # Reputation Monitor
 
-Система мониторинга репутации компаний в новостном потоке: сбор из RSS / HTML / Telegram, NER и привязка к компаниям, тональность и репутационный скор, дашборд и in-app алерты.
+Система автоматического мониторинга репутационных рисков компаний в новостном потоке. Собирает материалы из RSS-лент, HTML-страниц и Telegram-каналов, прогоняет их через многоступенчатый NLP-конвейер и формирует репутационный скор с историей, алертами и аналитическими отчётами.
 
 ---
 
 ## Содержание
 
-- [Стек](#стек)
-- [Архитектура](#архитектура)
-- [Требования](#требования)
-- [Быстрый старт](#быстрый-старт)
-- [Модели ONNX](#модели-onnx)
-  - [Режим выполнения (экспорт и инференс)](#режим-выполнения-экспорт-и-инференс)
-- [Переменные окружения](#переменные-окружения)
-- [Порты (dev)](#порты-dev)
+- [Что умеет система](#что-умеет-система)
+- [Высокоуровневая архитектура](#высокоуровневая-архитектура)
+- [Поток данных end-to-end](#поток-данных-end-to-end)
+- [ML-конвейер](#ml-конвейер)
+  - [NER — извлечение именованных сущностей](#ner--извлечение-именованных-сущностей)
+  - [Линковка компаний](#линковка-компаний)
+  - [Тональность (Aspect-Based Sentiment Analysis)](#тональность-aspect-based-sentiment-analysis)
+  - [Репутационный скор](#репутационный-скор)
+  - [GigaChat и circuit breaker](#gigachat-и-circuit-breaker)
+- [Алертинг](#алертинг)
+- [Дедупликация контента](#дедупликация-контента)
+- [Стек технологий](#стек-технологий)
 - [Структура репозитория](#структура-репозитория)
-- [Миграции БД](#миграции-бд)
-- [Структура базы данных](#структура-базы-данных)
+- [База данных](#база-данных)
+- [ONNX-модели](#onnx-модели)
 
 ---
 
-## Стек
+## Что умеет система
 
-| Слой        | Технологии |
-|------------|------------|
-| Frontend   | React 18, Vite, TypeScript, Tailwind, React Router, TanStack Query (где используется), Axios, Recharts |
-| API        | FastAPI, Pydantic v2, SQLAlchemy 2 (async), `python-jose`, bcrypt |
-| Workers    | Kafka consumer/producer, ONNX Runtime, опционально GigaChat (langchain-gigachat) |
-| Данные     | PostgreSQL 16, Liquibase, Apache Kafka (KRaft) |
-| Инфра      | Docker Compose, Nginx (прод-сборка фронта) |
-
-Общий пакет **`shared`**: ORM-модели, сессия БД, Kafka-схемы, логирование, базовый `BaseConfig`.
+- **Парсинг** из трёх типов источников: RSS/Atom-ленты, HTML-страницы (с пагинацией), Telegram-каналы через MTProto (Telethon)
+- **NER со sliding window** — именованные сущности из полного текста статьи без обрезки
+- **Двухэтапная линковка** найденных сущностей с компаниями из базы: быстрый fuzzy-match → GigaChat для неуверенных случаев
+- **Aspect-based sentiment** — тональность по отношению к конкретной компании, а не ко всей новости
+- **Репутационный скор 0–100** с экспоненциальным временны́м decay, весами источников и мультипликаторами категорий риска
+- **История скора** — точки пишутся не чаще раза в час, доступны графики за 7/14/30 дней
+- **Алерты** двух типов: падение скора ниже порога и всплеск негатива; доставка через email (Brevo SMTP) и WebSocket в реальном времени
+- **GigaChat-отчёты** — аналитическое резюме за выбранный период + экспорт в PDF с кириллическим шрифтом (DejaVu)
+- **Дашборд** с агрегированной статистикой, топами компаний и распределением рисков
+- **Поиск и фильтрация** новостей по тональности, источнику и заголовку
+- **Тёмная тема** с сохранением в localStorage и автоопределением системных настроек
 
 ---
 
-## Архитектура
+## Высокоуровневая архитектура
 
 ```
-                    ┌──────────────────────────────────────────────────────────┐
-                    │                     PostgreSQL                           │
-                    └────────────▲───────────────────────────────▲────────────┘
-                                 │                               │
-    ┌──────────────┐   parsed_news (Kafka)   ┌──────────────┐     │
-    │   parsing    │ ──────────────────────► │   analysis   │     │
-    │ RSS/HTML/TG  │                         │ NER, linker, │     │
-    └──────────────┘                         │ sentiment,   │     │
-           │                                 │ score calc   │     │
-           └─────────────────────────────────┴──────────────┘     │
-                                                                  │
-┌──────────────┐  REST + JWT   ┌──────────────┐  REST + JWT       │
-│   frontend   │ ◄───────────► │   backend    │ ─────────────────┘
-│  React/Vite  │               │ auth,        │
-└──────┬───────┘               │ companies,   │
-       │                       │ monitoring   │
-       │ REST + JWT            └──────────────┘
-       │         ┌──────────────┐
-       ├────────►│  dashboard   │  агрегаты, источники (read-only API)
-       │         └──────────────┘
-       │
-       │ REST + JWT
-       └────────►┌──────────────┐
-                 │  alerting    │  детекторы + уведомления в БД + API списка
-                 └──────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                               PostgreSQL 16                                 │
+│  app_user · company · source · news_item · news_sentiment · alert_notification │
+└──────▲────────────────────────────────────────────────────────▲─────────────┘
+       │                                                         │
+       │  SQL (async)                                    SQL (async)
+       │                                                         │
+┌──────┴───────┐   Kafka topic    ┌──────────────────────────────┴──────────┐
+│   parsing    │  parsed_news     │                 analysis                 │
+│              │ ───────────────► │                                          │
+│  RSS parser  │  (news_item_id   │  1. NER (ONNX, sliding window)           │
+│  HTML parser │   батчами)       │  2. CompanyLinker (fuzzy + GigaChat)     │
+│  Telegram    │                  │  3. SentimentWorker (ONNX + GigaChat)    │
+│  (Telethon)  │                  │  4. ScoreCalculator (формула с decay)    │
+└──────────────┘                  └─────────────────────────────────────────┘
+
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                              nginx reverse proxy                             │
+│   /api → backend   /dashboard/api → dashboard   /alerting/api → alerting   │
+│   /alerting/api/v1/ws → alerting (WebSocket upgrade)                        │
+└──────────────────────────────────────────────────────────────────────────────┘
+        ▲                   ▲                        ▲
+        │ REST + JWT         │ REST + JWT              │ REST + JWT + WS
+        │                   │                        │
+┌───────┴───────────────────┴────────────────────────┴───────────────────────┐
+│                         frontend  (React 18 + Vite)                        │
+│  MonitoringPage · MonitoringDetailPage · DashboardPage · CompaniesPage     │
+│  ProfilePage · CabinetPage · SourcesPage                                   │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌───────────────┐
+│   alerting    │  периодически опрашивает PostgreSQL,
+│               │  создаёт alert_notification,
+│               │  шлёт email + WebSocket push
+└───────────────┘
 ```
 
-**Поток данных.** Парсинг пишет новости в БД и шлёт в Kafka батчи `news_item_id`. Сервис **analysis** читает `parsed_news`, прогоняет NER, линковку компаний (fuzzy + GigaChat), тональность (ONNX + при необходимости GigaChat), пересчитывает репутационный скор и историю скора.
+**Сервисы и их роль:**
 
-**Alerting** не зависит от отдельного Kafka-топика со скорами: воркер периодически читает PostgreSQL и создаёт записи в `alert_notification`. Пользователь забирает их через API alerting-сервиса.
-
----
-
-## Kafka
-
-| Топик         | Продьюсер | Консьюмер | Назначение |
-|---------------|-----------|-----------|------------|
-| `parsed_news` | parsing   | analysis  | Батчи идентификаторов новостей для обработки |
-
-Топик `risk_scores` объявлен в `shared` для возможного расширения; текущий alerting использует БД.
+| Сервис | Роль |
+|---|---|
+| **parsing** | Планировщик задач, парсеры трёх типов, Kafka producer. Telegram-парсер персистит `min_id` после каждого прохода — не перечитывает старые сообщения |
+| **analysis** | Четыре независимых asyncio-воркера: NER → линковка → sentiment → скор. Общаются только через PostgreSQL |
+| **backend** | FastAPI: регистрация/авторизация (JWT HS256), CRUD компаний, мониторинг с историей скора, генерация отчётов через GigaChat |
+| **dashboard** | Read-only FastAPI: агрегированная статистика, топы, список источников. Один JWT_SECRET_KEY с backend |
+| **alerting** | Детекторы двух типов + REST API уведомлений + WebSocket endpoint |
+| **frontend** | React SPA с dark mode, мобильным sidebar и real-time уведомлениями |
+| **shared** | Общий Python-пакет: ORM-модели, сессия БД, Kafka-схемы, логирование, circuit breaker |
 
 ---
 
-## Требования
+## Поток данных end-to-end
 
-- Docker и Docker Compose v2
-- Сеть Docker `rm-net` создаётся базовым compose-файлом (`driver: bridge`, `name: rm-net`)
-- Для **Telegram** (опционально): сессия Telethon на хосте, см. `services/parsing/scripts/telegram_login_once.py`
-- Файлы **`.env`** в каталогах сервисов (не в Git). См. [Переменные окружения](#переменные-окружения).
-
----
-
-## Быстрый старт
-
-```bash
-# 1. Инфраструктура: Postgres, Kafka, Liquibase, сиды источников, parsing, analysis
-docker compose up -d
-
-# 2. Полный стек с dev-оверлеем: backend, dashboard, alerting, frontend
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+Источник (RSS / HTML / Telegram)
+        │
+        ▼
+  FetchService.run_source()
+        │
+        ├─ RawItem (дедупликация по external_id или url)
+        ├─ NewsItem (дедупликация по url_hash → text_hash → simhash)
+        └─ Kafka: push(news_item_id)
+                │
+                ▼
+        NewsConsumer (Kafka)
+                │
+                ▼
+        NerClient.predict_batch()          ← ONNX: Davlan/bert-base-multilingual-cased-ner-hrl
+        Sliding window по 128 токенов,     ← полный текст без обрезки
+        перекрытие 32 токена
+                │
+                ▼
+        NewsNerResult → сохранить сущности
+                │
+                ▼
+        CompanyLinker (polling БД)
+         Stage 1: rapidfuzz + pymorphy3    ← лемматизация, порог 88/100
+         Stage 2: GigaChat API             ← батч уникальных сущностей, чанки по 30
+                │
+                ▼
+        NewsCompanyLink (метод, confidence, evidence)
+                │
+                ▼
+        SentimentWorker (polling БД)
+         Stage 1: ONNX sentiment model     ← seara/rubert-tiny2-russian-sentiment
+           извлечение релевантных          ← предложения с упоминанием компании
+           предложений с контекстом        ← ±2 предложения вокруг совпадения
+         Stage 2: GigaChat                 ← только для neutral с conf < 0.60
+         Risk category: GigaChat           ← только для negative
+                │
+                ▼
+        NewsSentiment (label, score, risk_category, analyzed_text)
+                │
+                ▼
+        ScoreCalculator (polling, раз в минуту)
+                │
+                ▼
+        CompanyReputationScore  +  CompanyReputationScoreHistory (раз в час)
+                │
+                ▼
+        AlertDetector (каждые 5 минут)
+         score_drop / negative_spike
+                │
+                ├─ AlertNotification → БД
+                ├─ EmailChannel → Brevo SMTP
+                └─ WSManager → WebSocket push
 ```
 
-Порядок при первом развёртывании:
+---
 
-1. Убедиться, что в `services/analysis/analysis/models/` лежат экспортированные **`*.onnx`** (см. [Модели ONNX](#модели-onnx)) — иначе analysis не сможет грузить NER/sentiment.
-2. Заполнить `.env` у **backend**, **analysis**, **parsing**, **dashboard**, **alerting** (общий `JWT_SECRET_KEY` для backend / dashboard / alerting).
-3. При необходимости: `docker compose up liquibase` если миграции ещё не применялись (обычно поднимается вместе с шагом 1).
+## ML-конвейер
 
-UI: по умолчанию фронт на порту **80**, API бэкенда проксируется как **`/api`** (см. `infra/nginx/nginx.conf`).
+### NER — извлечение именованных сущностей
 
-Пересборка одного сервиса:
+**Модель:** `Davlan/bert-base-multilingual-cased-ner-hrl`, конвертированная в ONNX.
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up backend -d --build
+Задача — найти в тексте новости упоминания организаций (теги `B-ORG`, `I-ORG`) и локаций (`B-LOC`, `I-LOC`, поскольку мультиязычная модель часто тегирует российские компании как LOC). Извлечённые токены склеиваются обратно с учётом WordPiece-префиксов `##`.
+
+**Sliding window для длинных статей.** BERT ограничен 128 токенами. Вместо обрезки текст разбивается на перекрывающиеся окна:
+
+```
+window_capacity = 128 − 2  (минус [CLS] и [SEP])
+stride = window_capacity − 32  (перекрытие 32 токена)
+
+для каждого окна [start : start + 94]:
+    → токенизация + инференс ONNX
+    → _extract_orgs(tokens, label_ids)
+    → добавить в общий список (с дедупликацией)
 ```
 
+Перекрытие в 32 токена страхует от ситуации, когда название компании попадает на границу окна и разрезается пополам.
+
+**Постобработка:** фильтрация по минимальной длине (3 символа) и стоп-листу (`РИА Новости`, `ТАСС`, `Москва` и т.д.).
+
+**Инференс:** синхронный `ort.InferenceSession.run()` вынесен в `ThreadPoolExecutor`, чтобы не блокировать asyncio event loop. Приоритет провайдеров: CUDA → CoreML → CPU.
+
 ---
 
-## Модели ONNX
+### Линковка компаний
 
-Веса **не хранятся в Git** (см. `.gitignore`: ).
+Найденные NER-сущности нужно сопоставить с конкретными компаниями из базы. Задача нетривиальна: «ЦБ РФ», «Центробанк» и «Банк России» — одна и та же компания; «Сбербанка» — это «Сбербанк» в родительном падеже.
 
-Экспорт на машине разработчика (каталог `services/analysis`, зависимости через Poetry):
+**Stage 1 — fuzzy matching:**
+- Все названия компаний и их алиасы лемматизируются через `pymorphy3` (приводятся к именительному падежу единственного числа)
+- Сущность также лемматизируется и сравнивается с индексом через `rapidfuzz.fuzz.WRatio`
+- Порог совпадения: 88/100. Уверенность присвоенной связи: 0.80
 
-```bash
-cd services/analysis
-poetry run python -m analysis.ner.export
-poetry run python -m analysis.sentiment.export
+**Stage 2 — GigaChat для неуверенных:**
+- Сущности, не прошедшие fuzzy-порог, батчируются (уникальные, чанки по 30)
+- Один запрос к GigaChat содержит список компаний с алиасами + список сущностей
+- Модель возвращает JSON-маппинг `{сущность: company_id | null}`
+- Валидация: ID проверяется против реального списка (галлюцинации игнорируются)
+- Уверенность связи через GigaChat: 0.90. Все вызовы логируются в `gigachat_link_log`
+
+**Кэш компаний** обновляется не чаще раза в 5 минут — список компаний меняется редко.
+
+---
+
+### Тональность (Aspect-Based Sentiment Analysis)
+
+Стандартный sentiment analysis даёт тональность всей статьи. Нас интересует тональность **по отношению к конкретной компании** — один текст может быть негативным для одной компании и позитивным для другой.
+
+**Извлечение релевантного контекста:**
+```python
+sentences = split_by_punctuation(text)
+relevant = {i for i, sent in enumerate(sentences)
+            if any(alias in sent.lower() for alias in company_aliases)}
+# Добавляем ±2 предложения вокруг каждого совпадения (контекстное окно)
+context = " ".join(sentences[i] for i in sorted(expand(relevant, window=2)))
+context = context[:512]  # ограничение для модели
 ```
 
-Файлы появятся локально под `analysis/models/...` и монтируются в контейнер как `/models`.
+**Stage 1 — ONNX-модель** (`seara/rubert-tiny2-russian-sentiment`):
+- Вход: контекстный фрагмент
+- Выход: `positive` / `neutral` / `negative` + уверенность 0–1
+- Модель маленькая (~15 МБ), работает быстро на CPU
 
-Ожидаемые пути:
+**Stage 2 — GigaChat для неоднозначных:**
+- Условие: `label == "neutral" AND confidence < 0.60`
+- Батч-запрос: список пар (компания, фрагмент) → JSON `{idx: "positive"|"negative"|"neutral"}`
 
-- `analysis/models/ner_model/1/model.onnx`
-- `analysis/models/sentiment_model/1/model.onnx`
-
-Рядом лежат `labels.json` из скриптов экспорта — их можно коммитить.
-
-### Режим выполнения (экспорт и инференс)
-
-**Экспорт PyTorch → ONNX** (`ner/export.py`, `sentiment/export.py`): конвертация выполняется на **CPU**. На Mac для загрузки модели в PyTorch может использоваться MPS, но `torch.onnx.export` на MPS не опирается — это ограничение PyTorch, а не проекта.
-
-**Инференс в сервисе analysis** (классы `NerClient`, `SentimentClient`, ONNX Runtime):
-
-| Этап | Поведение |
-|------|-----------|
-| Выбор устройства | Автоматически: `onnxruntime.get_available_providers()` |
-| Приоритет провайдеров | 1) **CUDA** (NVIDIA + сборка ORT с CUDA) → 2) **CoreML** (часто на Apple Silicon при поддержке в сборке) → 3) **CPU** |
-| Fallback | Если выбран CUDA или CoreML, **CPU** добавляется вторым провайдером на случай отказа графа на ускорителе |
-| Конфигурация | Отдельных переменных в `.env` для «включить GPU» нет — всё определяется установленным пакетом `onnxruntime` / `onnxruntime-gpu` и окружением |
-
-**Docker (типичный Linux-образ):** в контейнере обычно стоит **CPU-only** `onnxruntime` → инференс идёт на **CPU**. Для GPU нужны образ с драйверами NVIDIA, пакет **`onnxruntime-gpu`** и согласованные версии CUDA — в стандартном `Dockerfile` analysis это не настроено.
-
-**Диагностика:** при старте NER в лог пишется событие `ner_provider_selected` с именем выбранного провайдера и платформой.
+**Категория риска — GigaChat только для negative:**
+- Категории: `financial` / `legal` / `reputational` / `operational` / `none`
+- Используется при расчёте скора как мультипликатор тяжести
 
 ---
 
-## Переменные окружения
+### Репутационный скор
 
-Создай файлы `.env` локально (шаблоны `.env.example` в репозитории могут отсутствовать — ориентируйся на `Field(..., alias=...)` в `config.py` каждого сервиса).
+Скор 0–100 рассчитывается по всем новостям за скользящее окно (30 дней по умолчанию).
 
-| Сервис    | Обязательные / важные переменные |
-|-----------|----------------------------------|
-| **backend** | `DATABASE_URL`, `JWT_SECRET_KEY`, при необходимости `DADATA_API_KEY`, `GIGACHAT_API_KEY`, SMTP |
-| **analysis** | `DATABASE_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `GIGACHAT_API_KEY`, `NER_MODEL_PATH`, `SENTIMENT_MODEL_PATH` |
-| **parsing** | `DATABASE_URL`, `KAFKA_*`, для TG: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_NAME` |
-| **dashboard** | `DATABASE_URL`, `JWT_SECRET_KEY` (тот же, что у backend) |
-| **alerting** | `DATABASE_URL`, `JWT_SECRET_KEY`, `ALERT_POLL_INTERVAL_SEC` (опционально) |
+**Формула:**
 
-Корневой `.env` в dev часто подключается вторым `env_file` в compose — удобно для портов и общих флагов.
+```
+для каждой новости i:
+
+  sentiment_value  =  +1.0  (positive)
+                    |   0.0  (neutral)
+                    |  -1.0  (negative)
+
+  source_weight    =  1.0  (rss / html)
+                    |  0.7  (telegram)
+                    |  0.5  (прочие)
+
+  confidence       =  уверенность модели, 0..1
+
+  time_decay       =  exp( −days_since_published / window_days )
+                      → свежие новости весят больше
+
+  risk_multiplier  =  1.4  (legal)      ┐
+                    |  1.3  (financial)  ├ только для negative
+                    |  1.2  (reputational)
+                    |  1.1  (operational)
+                    └  1.0  (none / positive / neutral)
+
+  weight_i = source_weight × confidence × time_decay × risk_multiplier
+
+──────────────────────────────────────────────────────
+raw   = Σ(sentiment_value_i × weight_i) / Σ(weight_i)   → [-1, +1]
+score = (raw + 1) / 2 × 100                              → [0, 100]
+
+Если новостей нет → score = 50.0  (нейтральный baseline)
+```
+
+**Интерпретация:**
+- 70–100 — хорошая репутация (зелёный)
+- 40–70 — умеренная (жёлтый)
+- 0–40 — критическая (красный)
+
+История скора пишется не чаще одного раза в час, что даёт плавные временны́е ряды для графиков.
 
 ---
 
-## Порты (dev)
+### GigaChat и circuit breaker
 
-| Сервис    | Хост-порт по умолчанию |
-|-----------|-------------------------|
-| frontend  | 80                      |
-| backend   | 8001                    |
-| parsing   | 8002                    |
-| analysis  | 8003                    |
-| dashboard | 8004                    |
-| alerting  | 8005                    |
-| postgres  | 5432                    |
-| kafka     | 29092 (EXTERNAL)        |
+GigaChat используется в трёх местах: линковка компаний, уточнение sentiment, генерация отчётов. При сбоях API (таймаут 60 с, 503, сеть) каждый из воркеров раньше мог бесконечно накапливать ошибки.
 
-Порты переопределяются переменными `*_PORT` в корневом `.env`.
+**Circuit breaker** (реализован в `shared/shared/circuit_breaker.py`):
+
+```
+CLOSED ──(3 ошибки подряд)──► OPEN ──(60 сек)──► HALF_OPEN
+   ▲                                                  │
+   └──────────────(успешный запрос)──────────────────┘
+```
+
+- В состоянии **OPEN** вызовы отклоняются мгновенно, без ожидания таймаута
+- **HALF_OPEN** — один пробный запрос; успех → CLOSED, ошибка → OPEN
+- Три независимых экземпляра: `gigachat-linker`, `gigachat-sentiment`, `gigachat-report`
+- Thread-safe: `threading.Lock` внутри, совместим с asyncio через `run_in_executor`
+- При открытом circuit в API-ответе возвращается 503 с временем до следующей попытки
+
+---
+
+## Алертинг
+
+**AlertDetector** опрашивает PostgreSQL каждые 5 минут и проверяет два условия:
+
+**Score drop** — скор компании упал ниже порога пользователя:
+```sql
+company_reputation_score.score < user_alert_setting.score_threshold
+```
+Дефолтный порог: 40. Дедупликация: не более одного алерта на пару (user, company) в 24 часа.
+
+**Negative spike** — резкий всплеск негативных материалов:
+```sql
+negative_24h >= negative_7d_avg × spike_factor
+AND negative_24h >= spike_min
+```
+Дефолт: `spike_factor = 2.0`, `spike_min = 3`. Означает: за сутки негатива вдвое больше среднесуточного за неделю, и это не единичная новость.
+
+**Доставка** для каждого сработавшего алерта — три независимых канала:
+1. Запись в `alert_notification` (in-app)
+2. HTML-письмо через Brevo SMTP с `aiosmtplib.send()` (async, не блокирует)
+3. WebSocket push в `WSManager` — connected-клиенты получают уведомление немедленно
+
+Если один канал упал — остальные продолжают работать. Frontend переподключается к WebSocket с интервалом 5 сек при разрыве и использует polling как fallback.
+
+---
+
+## Дедупликация контента
+
+Одна и та же новость может появиться в нескольких RSS-лентах или при повторном парсинге. Система использует три уровня дедупликации:
+
+| Уровень | Ключ | Место |
+|---|---|---|
+| 1 | `(source_id, external_id)` или `(source_id, url)` | `raw_item`, ON CONFLICT DO NOTHING |
+| 2 | `url_hash` — SHA-256 от канонического URL | `news_item`, проверка перед вставкой |
+| 3 | `text_hash` — SHA-256 от нормализованного текста | `news_item`, проверка перед вставкой |
+| 4 | `simhash` — 64-битный simhash текста | хранится, готов для near-duplicate detection |
+
+Telegram-парсер дополнительно сохраняет `min_id` после каждого прохода в `source.config` (JSONB). При следующем запуске `iter_messages(min_id=...)` не перечитывает уже обработанные сообщения.
+
+---
+
+## Стек технологий
+
+| Слой | Технологии |
+|---|---|
+| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS (dark mode), Zustand, React Router v6, Recharts, Axios |
+| **API** | FastAPI, Pydantic v2, SQLAlchemy 2 (async + asyncpg), python-jose, bcrypt, fpdf2 |
+| **ML** | ONNX Runtime, Transformers (tokenizer), pymorphy3, rapidfuzz, langchain-gigachat |
+| **Парсинг** | aiohttp, feedparser, BeautifulSoup4, Telethon (MTProto) |
+| **Транспорт** | Apache Kafka (KRaft, без ZooKeeper), aiokafka, WebSocket (FastAPI + стандартная библиотека) |
+| **БД** | PostgreSQL 16, Liquibase (миграции), JSONB для конфигов и payload'ов |
+| **Алертинг** | aiosmtplib, Brevo SMTP relay, кастомный circuit breaker |
+| **Инфра** | Docker Compose (два файла: инфра + сервисы), nginx reverse proxy, общий Python-пакет `shared` |
 
 ---
 
@@ -192,114 +356,140 @@ poetry run python -m analysis.sentiment.export
 
 ```
 MonitoringSystem/
-├── db/
-│   ├── changelog/           # Liquibase YAML
-│   └── sources/             # SQL-сиды источников
-├── shared/shared/           # Общий Python-пакет
+│
+├── shared/                          # Общий Python-пакет (устанавливается в каждый сервис)
+│   └── shared/
+│       ├── db/
+│       │   ├── models.py            # Все ORM-модели (SQLAlchemy 2)
+│       │   └── session.py           # Фабрика async-сессий
+│       ├── kafka/                   # Схемы сообщений Kafka
+│       ├── circuit_breaker.py       # Thread-safe circuit breaker
+│       ├── hashing.py               # url_hash, text_hash, simhash
+│       └── logging.py               # Структурированное логирование (structlog)
+│
 ├── services/
-│   ├── backend/             # FastAPI: auth, компании, мониторинг, настройки алертов
-│   ├── frontend/            # React SPA
-│   ├── parsing/             # Планировщик, парсеры, Kafka producer
-│   ├── analysis/            # NER, linker, sentiment, score calculator
-│   ├── dashboard/           # Агрегированная аналитика и список источников
-│   └── alerting/            # Детекторы + API уведомлений
+│   ├── backend/                     # FastAPI: auth, компании, мониторинг, отчёты
+│   │   └── backend/
+│   │       ├── api/v1/              # auth · companies · monitoring · alert_settings
+│   │       ├── repositories/        # Запросы к БД
+│   │       ├── services/            # Интеграция DaData
+│   │       └── fonts/               # DejaVu TTF для PDF (кириллица)
+│   │
+│   ├── analysis/                    # ML-конвейер
+│   │   └── analysis/
+│   │       ├── workers/
+│   │       │   ├── news_consumer.py      # Kafka consumer + NER
+│   │       │   ├── company_linker.py     # Fuzzy + GigaChat линковка
+│   │       │   ├── sentiment_worker.py   # ONNX + GigaChat sentiment
+│   │       │   └── score_calculator.py   # Формула репутационного скора
+│   │       ├── ner/
+│   │       │   ├── client.py        # NerClient (ONNX, sliding window)
+│   │       │   └── export.py        # HuggingFace → ONNX конвертер
+│   │       └── sentiment/
+│   │           ├── client.py        # SentimentClient (ONNX)
+│   │           └── export.py
+│   │
+│   ├── parsing/                     # Планировщик и парсеры
+│   │   └── parsing/
+│   │       ├── parsers/
+│   │       │   ├── rss/             # RSS/Atom (feedparser + aiohttp)
+│   │       │   ├── html/            # HTML scraper (BeautifulSoup)
+│   │       │   └── telegram/        # Telegram (Telethon MTProto)
+│   │       ├── services/
+│   │       │   └── fetch_service.py # Оркестрация: raw → news → kafka
+│   │       └── repositories/
+│   │           └── parsing_repos.py # SourceRepository (+ update_config)
+│   │
+│   ├── alerting/                    # Детекторы + уведомления
+│   │   └── alerting/
+│   │       ├── workers/
+│   │       │   └── alert_detector.py    # score_drop + negative_spike
+│   │       ├── channels/
+│   │       │   └── email.py             # aiosmtplib + HTML-шаблон
+│   │       ├── ws_manager.py            # WebSocket connection pool
+│   │       └── api/v1/
+│   │           ├── notifications.py     # REST API уведомлений
+│   │           └── ws.py                # WebSocket endpoint (JWT auth)
+│   │
+│   ├── dashboard/                   # Read-only аналитика
+│   │   └── dashboard/api/v1/
+│   │       └── dashboard.py         # stats · sources · companies overview
+│   │
+│   └── frontend/                    # React SPA
+│       └── src/
+│           ├── pages/cabinet/       # Все страницы кабинета
+│           ├── components/          # Layout (sidebar + dark mode + mobile)
+│           ├── api/                 # TypeScript API-клиенты
+│           ├── hooks/
+│           │   └── useTheme.ts      # Dark mode (localStorage + prefers-color-scheme)
+│           └── store/
+│               └── authStore.ts     # Zustand: пользователь + JWT
+│
+├── db/
+│   ├── changelog/                   # Liquibase YAML-миграции
+│   └── sources/                     # SQL-сиды начальных источников
+│
 ├── infra/
-│   ├── nginx/               # Конфиг reverse proxy
-│   └── kafka/               # init-topics.sh
-├── docker-compose.yml       # База: infra + parsing + analysis
-└── docker-compose.dev.yml   # + backend, dashboard, alerting, frontend
+│   ├── nginx/nginx.conf             # Reverse proxy + WebSocket upgrade
+│   └── kafka/init-topics.sh         # Создание топиков при старте
+│
+├── docker-compose.yml               # Инфраструктура: Postgres, Kafka, Liquibase, parsing, analysis
+└── docker-compose.dev.yml           # Сервисы: backend, dashboard, alerting, frontend
 ```
 
 ---
 
-## Миграции БД
+## База данных
 
-```bash
-docker compose up liquibase
-```
-
-Changelog: `db/changelog/db.changelog-master.yaml`.
-
-ORM-модели в коде: `shared/shared/db/models.py`.
-
----
-
-## Структура базы данных
-
-База: **PostgreSQL**, схема по умолчанию `public`. Ниже — логические группы таблиц и их роль в системе.
-
-### Пользователи и доступ
-
-| Таблица | Назначение |
-|---------|------------|
-| **`app_user`** | Учётные записи: email, хэш пароля (`bcrypt`), тип аккаунта (`individual` / `legal_entity`), ФИО или реквизиты юрлица, флаги верификации email и активности, токен верификации. |
-| **`user_company`** | Связь многие-ко-многим: какие компании пользователь добавил в мониторинг (уникальная пара `user_id` + `company_id`). |
-
-### Компании
-
-| Таблица | Назначение |
-|---------|------------|
-| **`company`** | Справочник компаний: ИНН (уникальный), название, нормализованное имя для поиска, флаг активности. |
-| **`company_alias`** | Псевдонимы и варианты названий компании (в т.ч. из DaData), вес и тип для матчинга при линковке. |
-
-### Источники и сбор контента
-
-| Таблица | Назначение |
-|---------|------------|
-| **`source`** | Источник новостей: имя, тип (`rss` / `html` / `telegram`), базовый URL, активность, интервал опроса, JSON-конфиг. |
-| **`raw_item`** | Сырой материал с источника: внешний id, URL, время выборки, payload, опционально тело ответа, HTTP-статус, checksum. Уникальность по `(source_id, external_id)` и `(source_id, url)`. |
-| **`news_item`** | Нормализованная новость: ссылка на источник и при необходимости на `raw_item`, заголовок, текст, даты публикации/сбора, хэши и simhash для дедупликации, полнотекстовый вектор `tsvector`, мягкое удаление. |
-| **`source_fetch_run`** | Журнал проходов парсера по источнику: время старта/окончания, статус, агрегированная статистика, текст ошибки. |
-
-### Анализ и репутация
-
-| Таблица | Назначение |
-|---------|------------|
-| **`news_ner_result`** | Результат NER по новости: список извлечённых сущностей (JSON), имя модели, время обработки. Одна запись на `news_item_id`. |
-| **`news_company_link`** | Связь «новость ↔ компания»: метод (`fuzzy` / `gigachat` и т.д.), уверенность, доказательства (JSON). Уникальная пара `news_item_id` + `company_id`. |
-| **`news_sentiment`** | Тональность по отношению к компании: метка (`positive` / `negative` / `neutral`), уверенность, способ (`model` / `gigachat`), категория риска, фрагмент текста. Уникальная пара `news_item_id` + `company_id`. |
-| **`company_reputation_score`** | Актуальный репутационный скор компании (0–100) и счётчики тональностей за скользящее окно; одна строка на компанию. |
-| **`company_reputation_score_history`** | История снимков скора (для графиков): те же метрики + `calculated_at`; без ограничения «одна на компанию». |
-| **`gigachat_link_log`** | Аудит вызовов GigaChat при линковке: batch, чанк, список сущностей, результат маппинга, модель, ошибка, длительность. |
-
-### Алерты
-
-| Таблица | Назначение |
-|---------|------------|
-| **`user_alert_setting`** | Пороги и флаги алертов на пользователя: минимальный скор для сигнала, множитель и минимум для всплеска негатива, включены ли уведомления. Одна строка на `user_id`. |
-| **`alert_notification`** | In-app уведомления: тип (`score_drop`, `negative_spike`), заголовок, текст, прочитано ли, опциональная ссылка на компанию. |
-
-### Очередь задач
-
-| Таблица | Назначение |
-|---------|------------|
-| **`task_queue`** | Универсальная очередь: тип задачи, payload (JSON), статус, приоритет, отложенный запуск, счётчик попыток, блокировка воркером. |
-
-### Связи между группами (кратко)
+PostgreSQL 16, схема `public`. Миграции через Liquibase.
 
 ```
-app_user ──┬── user_company ──► company
-           ├── user_alert_setting
-           └── alert_notification ──► company (опционально)
+app_user ──┬── user_company ──────────────────────────► company ──┬── company_alias
+           ├── user_alert_setting                                  ├── company_reputation_score
+           └── alert_notification ──► company                     └── company_reputation_score_history
 
+source ──► source_fetch_run
 source ──► raw_item ──► news_item ──┬── news_ner_result
                                     ├── news_company_link ──► company
                                     └── news_sentiment ──► company
 
-company ──┬── company_reputation_score
-          ├── company_reputation_score_history
-          └── company_alias
+gigachat_link_log  (аудит вызовов GigaChat при линковке)
+task_queue         (универсальная очередь, зарезервировано)
 ```
 
+**Ключевые решения:**
+- `source.config` — JSONB: гибкая конфигурация любого типа источника без ALTER TABLE. Telegram-парсер пишет сюда `min_id` после каждого прохода
+- `news_item.text_tsv` — `tsvector` для полнотекстового поиска (GIN-индекс)
+- `news_item.simhash` — 64-битный simhash для будущего near-duplicate detection
+- `news_company_link.evidence` — JSONB с matched_text: аудит того, что именно совпало
+- `gigachat_link_log` — полный аудит: какие сущности отправлены, что вернула модель, сколько длился вызов
+
 ---
 
-## Безопасность и Git
+## ONNX-модели
 
-- Не коммить `.env`, `*.session`, ONNX-веса, `node_modules`, `dist`.
-- Для продакшена заменить дефолтные пароли Postgres и `JWT_SECRET_KEY`.
+Веса не хранятся в Git. Экспорт из директории `services/analysis`:
+
+```bash
+# NER: Davlan/bert-base-multilingual-cased-ner-hrl → ONNX
+poetry run python -m analysis.ner.export
+
+# Sentiment: seara/rubert-tiny2-russian-sentiment → ONNX
+poetry run python -m analysis.sentiment.export
+```
+
+Ожидаемые пути после экспорта:
+```
+analysis/models/ner_model/1/model.onnx
+analysis/models/ner_model/1/labels.json
+analysis/models/sentiment_model/1/model.onnx
+analysis/models/sentiment_model/1/labels.json
+```
+
+Модели монтируются в контейнер как `/models`. При старте сервиса `analysis` в лог пишется `ner_provider_selected` с выбранным провайдером ONNX Runtime (CUDA / CoreML / CPU).
 
 ---
 
-## Лицензия и авторство
+## Лицензия
 
-Проект в рамках ВКР / учебного использования.
+Проект разработан в рамках выпускной квалификационной работы.

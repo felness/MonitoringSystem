@@ -14,7 +14,7 @@ const paddings = {
 export default function Card({ children, padding = "md", className = "", ...props }: CardProps) {
   return (
     <div
-      className={`rounded-xl border border-slate-200 bg-white shadow-sm ${paddings[padding]} ${className}`}
+      className={`rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-600 dark:bg-slate-700 ${paddings[padding]} ${className}`}
       {...props}
     >
       {children}

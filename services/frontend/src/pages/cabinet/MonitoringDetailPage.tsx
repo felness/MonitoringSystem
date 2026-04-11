@@ -132,6 +132,92 @@ function ScoreChart({ data }: { data: ScoreHistoryPoint[] }) {
   );
 }
 
+// ── Фильтры новостей ─────────────────────────────────────────────────────────
+
+type SentimentFilter = "all" | "positive" | "neutral" | "negative";
+
+function NewsFilters({
+  news,
+  search, onSearch,
+  sentiment, onSentiment,
+  source, onSource,
+}: {
+  news: NewsItemSentiment[];
+  search: string; onSearch: (v: string) => void;
+  sentiment: SentimentFilter; onSentiment: (v: SentimentFilter) => void;
+  source: string; onSource: (v: string) => void;
+}) {
+  const sources = Array.from(new Set(news.map((n) => n.source_name).filter(Boolean)));
+
+  const SENTIMENTS: { value: SentimentFilter; label: string }[] = [
+    { value: "all",      label: "Все" },
+    { value: "positive", label: "Позитивные" },
+    { value: "neutral",  label: "Нейтральные" },
+    { value: "negative", label: "Негативные" },
+  ];
+
+  return (
+    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:flex-wrap">
+      {/* Поиск по тексту */}
+      <div className="relative flex-1 min-w-[200px]">
+        <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+             fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+        </svg>
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => onSearch(e.target.value)}
+          placeholder="Поиск по заголовку..."
+          className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+        />
+        {search && (
+          <button onClick={() => onSearch("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+            <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        )}
+      </div>
+
+      {/* Фильтр по тональности */}
+      <div className="flex gap-1">
+        {SENTIMENTS.map(({ value, label }) => (
+          <button
+            key={value}
+            onClick={() => onSentiment(value)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              sentiment === value
+                ? value === "positive" ? "bg-green-600 text-white"
+                  : value === "negative" ? "bg-red-600 text-white"
+                  : value === "neutral" ? "bg-slate-600 text-white"
+                  : "bg-indigo-600 text-white"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Фильтр по источнику */}
+      {sources.length > 1 && (
+        <select
+          value={source}
+          onChange={(e) => onSource(e.target.value)}
+          className="rounded-lg border border-slate-200 bg-white py-1.5 pl-3 pr-7 text-xs text-slate-700 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+        >
+          <option value="all">Все источники</option>
+          {sources.map((s) => (
+            <option key={s} value={s}>{s}</option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}
+
 // ── Основной компонент ───────────────────────────────────────────────────────
 
 export default function MonitoringDetailPage() {
@@ -150,6 +236,11 @@ export default function MonitoringDetailPage() {
   const [reportLoading, setReportLoading] = useState(false);
   const [report, setReport] = useState<ReportResponse | null>(null);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+
+  const [newsSearch, setNewsSearch] = useState("");
+  const [newsSentiment, setNewsSentiment] = useState<SentimentFilter>("all");
+  const [newsSource, setNewsSource] = useState("all");
 
   useEffect(() => {
     if (!companyId) return;
@@ -180,6 +271,26 @@ export default function MonitoringDetailPage() {
     setReportLoading(false);
   };
 
+  const handleExportPdf = async () => {
+    setPdfLoading(true);
+    setReportError(null);
+    try {
+      const res = await monitoringApi.exportPdf(companyId, 7);
+      const blob = new Blob([res.data], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `report_${data?.name || companyId}_${new Date().toISOString().slice(0, 10)}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      setReportError(e.response?.data?.detail || "Ошибка генерации PDF");
+    }
+    setPdfLoading(false);
+  };
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-32">
@@ -201,6 +312,17 @@ export default function MonitoringDetailPage() {
 
   const { sentiment } = data;
   const total = sentiment.news_count;
+
+  const filteredNews = data.recent_news.filter((item) => {
+    if (newsSentiment !== "all" && item.label !== newsSentiment) return false;
+    if (newsSource !== "all" && item.source_name !== newsSource) return false;
+    if (newsSearch) {
+      const q = newsSearch.toLowerCase();
+      const title = (item.title || item.url || "").toLowerCase();
+      if (!title.includes(q)) return false;
+    }
+    return true;
+  });
 
   return (
     <div className="p-6 lg:p-8">
@@ -292,9 +414,14 @@ export default function MonitoringDetailPage() {
             <h2 className="text-base font-semibold text-slate-900">Аналитическое резюме</h2>
             <p className="text-sm text-slate-500">Краткий отчёт на основе новостей за последние 7 дней</p>
           </div>
-          <Button onClick={handleGenerateReport} loading={reportLoading} disabled={reportLoading}>
-            Сгенерировать
-          </Button>
+          <div className="flex gap-2">
+            <Button onClick={handleGenerateReport} loading={reportLoading} disabled={reportLoading}>
+              Сгенерировать
+            </Button>
+            <Button variant="outline" onClick={handleExportPdf} loading={pdfLoading} disabled={pdfLoading}>
+              Скачать PDF
+            </Button>
+          </div>
         </div>
 
         {reportError && (
@@ -313,23 +440,43 @@ export default function MonitoringDetailPage() {
 
       {/* Последние новости */}
       <Card>
-        <h2 className="mb-4 text-base font-semibold text-slate-900">
-          Последние новости
-          {data.recent_news.length > 0 && (
-            <span className="ml-2 text-sm font-normal text-slate-400">({data.recent_news.length})</span>
-          )}
-        </h2>
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900">
+            Последние новости
+            {data.recent_news.length > 0 && (
+              <span className="ml-2 text-sm font-normal text-slate-400">
+                {filteredNews.length !== data.recent_news.length
+                  ? `${filteredNews.length} из ${data.recent_news.length}`
+                  : data.recent_news.length}
+              </span>
+            )}
+          </h2>
+        </div>
 
         {data.recent_news.length === 0 ? (
           <p className="py-8 text-center text-sm text-slate-400">
             Нет обработанных новостей за последние 30 дней
           </p>
         ) : (
-          <div className="flex flex-col gap-3">
-            {data.recent_news.map((item) => (
-              <NewsCard key={item.news_item_id} item={item} />
-            ))}
-          </div>
+          <>
+            <NewsFilters
+              news={data.recent_news}
+              search={newsSearch} onSearch={setNewsSearch}
+              sentiment={newsSentiment} onSentiment={setNewsSentiment}
+              source={newsSource} onSource={setNewsSource}
+            />
+            {filteredNews.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-400">
+                Нет новостей по выбранным фильтрам
+              </p>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {filteredNews.map((item) => (
+                  <NewsCard key={item.news_item_id} item={item} />
+                ))}
+              </div>
+            )}
+          </>
         )}
       </Card>
     </div>

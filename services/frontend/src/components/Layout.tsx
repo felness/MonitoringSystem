@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuthStore } from "@/store/authStore";
 import { alertingApi, type Notification } from "@/api/alerting";
+import { useTheme } from "@/hooks/useTheme";
 
 const ALERT_TYPE_ICON: Record<string, string> = {
   score_drop: "⚠️",
@@ -14,14 +15,66 @@ function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Notification[]>([]);
   const ref = useRef<HTMLDivElement>(null);
+  const wsRef = useRef<WebSocket | null>(null);
 
   const fetchUnread = () => {
     alertingApi.unreadCount().then((r) => setUnread(r.data.count)).catch(() => {});
   };
 
   useEffect(() => {
+    const token = localStorage.getItem("access_token");
+    if (!token) return;
+
+    let reconnectTimer: ReturnType<typeof setTimeout>;
+    let ws: WebSocket;
+
+    const connect = () => {
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${proto}//${window.location.host}/alerting/api/v1/ws?token=${token}`;
+      ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === "alert") {
+            setUnread((v) => v + 1);
+            setItems((prev) => [{
+              id: Date.now(),
+              company_id: data.company_id,
+              company_name: data.company_name,
+              alert_type: data.alert_type,
+              title: data.title,
+              message: data.message,
+              is_read: false,
+              created_at: new Date().toISOString(),
+            }, ...prev]);
+          }
+        } catch { /* ignore */ }
+      };
+
+      ws.onclose = () => {
+        wsRef.current = null;
+        reconnectTimer = setTimeout(connect, 5000);
+      };
+
+      ws.onerror = () => ws.close();
+    };
+
+    connect();
+
+    return () => {
+      clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     fetchUnread();
-    const t = setInterval(fetchUnread, 30000);
+    const t = setInterval(fetchUnread, 60000);
     return () => clearInterval(t);
   }, []);
 
@@ -62,7 +115,7 @@ function NotificationBell() {
     <div ref={ref} className="relative">
       <button
         onClick={handleOpen}
-        className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+        className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-600 dark:hover:text-white transition-colors"
       >
         <BellIcon />
         {unread > 0 && (
@@ -73,9 +126,9 @@ function NotificationBell() {
       </button>
 
       {open && (
-        <div className="fixed left-64 top-0 z-50 h-full w-80 border-r border-slate-200 bg-white shadow-xl">
-          <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4">
-            <span className="text-sm font-semibold text-slate-900">
+        <div className="fixed left-64 top-0 z-50 h-full w-80 border-r border-slate-200 bg-white shadow-xl dark:border-slate-600 dark:bg-slate-700">
+          <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4 dark:border-slate-600">
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Уведомления {unread > 0 && <span className="ml-1 rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-600">{unread}</span>}
             </span>
             <div className="flex items-center gap-2">
@@ -84,7 +137,7 @@ function NotificationBell() {
                   Все прочитаны
                 </button>
               )}
-              <button onClick={() => setOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+              <button onClick={() => setOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-600 dark:hover:text-white">
                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                 </svg>
@@ -100,12 +153,12 @@ function NotificationBell() {
                 <button
                   key={n.id}
                   onClick={() => handleClick(n)}
-                  className={`w-full border-b border-slate-50 px-4 py-3 text-left transition-colors hover:bg-slate-50 ${!n.is_read ? "bg-blue-50/60" : ""}`}
+                  className={`w-full border-b border-slate-50 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-600 ${!n.is_read ? "bg-blue-50/60 dark:bg-blue-900/20" : ""}`}
                 >
-                  <p className="text-xs font-semibold text-slate-900 line-clamp-1">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-1">
                     {ALERT_TYPE_ICON[n.alert_type]} {n.title}
                   </p>
-                  <p className="mt-0.5 text-xs text-slate-500 line-clamp-2">{n.message}</p>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">{n.message}</p>
                   <p className="mt-1 text-[10px] text-slate-400">
                     {new Date(n.created_at).toLocaleString("ru-RU", {
                       day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
@@ -130,9 +183,10 @@ const navLinks = [
   { to: "/cabinet/sources", label: "Источники", icon: SourcesIcon },
 ];
 
-export default function Layout() {
+function Sidebar({ onClose }: { onClose?: () => void }) {
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
+  const { theme, toggle } = useTheme();
 
   const handleLogout = () => {
     logout();
@@ -145,64 +199,147 @@ export default function Layout() {
       : user?.company_name || user?.email || "";
 
   return (
-    <div className="flex h-screen bg-slate-50">
-      {/* Sidebar */}
-      <aside className="flex w-64 flex-col border-r border-slate-200 bg-white">
-        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-white font-bold text-sm">
-              RM
-            </div>
-            <span className="text-base font-semibold text-slate-900">RepMonitor</span>
+    <aside className="flex w-64 flex-col border-r border-slate-200 bg-white dark:border-slate-600 dark:bg-slate-700 h-full">
+      <div className="flex h-16 items-center justify-between border-b border-slate-200 dark:border-slate-600 px-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-white font-bold text-sm">
+            RM
           </div>
-          <NotificationBell />
+          <span className="text-base font-semibold text-slate-900 dark:text-slate-100">RepMonitor</span>
         </div>
-
-        <nav className="flex-1 space-y-1 px-3 py-4">
-          {navLinks.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === "/cabinet"}
-              className={({ isActive }) =>
-                `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-                  isActive
-                    ? "bg-brand-50 text-brand-700"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                }`
-              }
-            >
-              <Icon />
-              {label}
-            </NavLink>
-          ))}
-        </nav>
-
-        <div className="border-t border-slate-200 p-4">
-          <div className="mb-3 flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-100 text-brand-700 text-sm font-semibold">
-              {(user?.first_name?.[0] || user?.company_name?.[0] || "U").toUpperCase()}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium text-slate-900">{displayName}</p>
-              <p className="truncate text-xs text-slate-500">{user?.email}</p>
-            </div>
-          </div>
+        <div className="flex items-center gap-1">
+          {/* Тёмная тема */}
           <button
-            onClick={handleLogout}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-red-50 hover:text-red-700 transition-colors"
+            onClick={toggle}
+            title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-600 dark:hover:text-white transition-colors"
           >
-            <LogoutIcon />
-            Выйти
+            {theme === "dark" ? <SunIcon /> : <MoonIcon />}
           </button>
+          <NotificationBell />
+          {/* Закрыть на мобильных */}
+          {onClose && (
+            <button
+              onClick={onClose}
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-600 lg:hidden"
+            >
+              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          )}
         </div>
-      </aside>
+      </div>
+
+      <nav className="flex-1 space-y-1 px-3 py-4 overflow-y-auto">
+        {navLinks.map(({ to, label, icon: Icon }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={to === "/cabinet"}
+            onClick={onClose}
+            className={({ isActive }) =>
+              `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                isActive
+                  ? "bg-brand-50 text-brand-700 dark:bg-brand-900/30 dark:text-brand-400"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-600 dark:hover:text-white"
+              }`
+            }
+          >
+            <Icon />
+            {label}
+          </NavLink>
+        ))}
+      </nav>
+
+      <div className="border-t border-slate-200 dark:border-slate-600 p-4">
+        <div className="mb-3 flex items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-400 text-sm font-semibold">
+            {(user?.first_name?.[0] || user?.company_name?.[0] || "U").toUpperCase()}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{displayName}</p>
+            <p className="truncate text-xs text-slate-500 dark:text-slate-400">{user?.email}</p>
+          </div>
+        </div>
+        <button
+          onClick={handleLogout}
+          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-red-50 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-900/20 dark:hover:text-red-400 transition-colors"
+        >
+          <LogoutIcon />
+          Выйти
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+export default function Layout() {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  return (
+    <div className="flex h-screen bg-slate-50 dark:bg-slate-800">
+      {/* Desktop sidebar */}
+      <div className="hidden lg:flex lg:flex-shrink-0">
+        <Sidebar />
+      </div>
+
+      {/* Mobile sidebar overlay */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {/* Mobile sidebar drawer */}
+      <div className={`fixed inset-y-0 left-0 z-50 lg:hidden transition-transform duration-300 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}>
+        <Sidebar onClose={() => setSidebarOpen(false)} />
+      </div>
 
       {/* Main */}
-      <main className="flex-1 overflow-auto">
-        <Outlet />
-      </main>
+      <div className="flex flex-1 flex-col min-w-0">
+        {/* Mobile topbar */}
+        <header className="flex h-14 items-center gap-3 border-b border-slate-200 bg-white px-4 dark:border-slate-600 dark:bg-slate-700 lg:hidden">
+          <button
+            onClick={() => setSidebarOpen(true)}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-600"
+          >
+            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />
+            </svg>
+          </button>
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-brand-600 text-white font-bold text-xs">
+              RM
+            </div>
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">RepMonitor</span>
+          </div>
+        </header>
+
+        <main className="flex-1 overflow-auto">
+          <Outlet />
+        </main>
+      </div>
     </div>
+  );
+}
+
+// ── Icons ────────────────────────────────────────────────────────────────────
+
+function MoonIcon() {
+  return (
+    <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M21.752 15.002A9.72 9.72 0 0118 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 003 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 009.002-5.998z" />
+    </svg>
+  );
+}
+
+function SunIcon() {
+  return (
+    <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z" />
+    </svg>
   );
 }
 

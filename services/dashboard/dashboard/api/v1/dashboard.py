@@ -158,7 +158,12 @@ async def get_stats(
 async def get_companies_overview(
     current_user: AppUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    drop_threshold: float = -3.0,
 ) -> CompaniesOverview:
+    """
+    drop_threshold — минимальное изменение скора для отображения в score_drops
+    (отрицательное число, по умолчанию -3.0).
+    """
     user_id = current_user.id
 
     best_sql = text("""
@@ -204,11 +209,11 @@ async def get_companies_overview(
         ) hist ON true
         WHERE uc.user_id = :user_id
           AND c.is_active = true
-          AND (crs.score - hist.score) < -3
+          AND (crs.score - hist.score) < :drop_threshold
         ORDER BY change ASC
         LIMIT 5
     """)
-    drops_rows = (await db.execute(drops_sql, {"user_id": user_id})).all()
+    drops_rows = (await db.execute(drops_sql, {"user_id": user_id, "drop_threshold": drop_threshold})).all()
 
     return CompaniesOverview(
         top_best=[

@@ -214,6 +214,7 @@ class NerClient:
         """
         Запускает NER на батче текстов.
         Возвращает список найденных организаций для каждого текста.
+        Использует sliding window для текстов длиннее max_len.
         """
         if not texts:
             return []
@@ -227,9 +228,60 @@ class NerClient:
 
     # ── private ──────────────────────────────────────────────────────────
 
+    _WINDOW_OVERLAP = 32  # перекрытие окон в токенах
+
     def _predict_sync(self, texts: list[str]) -> list[list[str]]:
+        results: list[list[str]] = []
+        for text in texts:
+            orgs = self._predict_single_sliding(text)
+            results.append(orgs)
+        return results
+
+    def _predict_single_sliding(self, text: str) -> list[str]:
+        """NER с sliding window: если текст длиннее max_len, разбиваем на окна."""
+        enc_full = self._tokenizer(
+            text,
+            return_tensors="np",
+            padding=False,
+            truncation=False,
+            add_special_tokens=False,
+        )
+        input_ids_full = enc_full["input_ids"][0]  # (seq_len,)
+        total_tokens = len(input_ids_full)
+
+        # Реальная ёмкость окна (минус [CLS] и [SEP])
+        window_capacity = self._max_len - 2
+        stride = max(window_capacity - self._WINDOW_OVERLAP, 1)
+
+        all_orgs: list[str] = []
+
+        if total_tokens <= window_capacity:
+            # Текст помещается в одно окно — стандартный путь
+            return self._predict_window(text)
+
+        # Sliding window
+        for start in range(0, total_tokens, stride):
+            chunk_ids = input_ids_full[start: start + window_capacity]
+            chunk_text = self._tokenizer.decode(chunk_ids, skip_special_tokens=True)
+            orgs = self._predict_window(chunk_text)
+            all_orgs.extend(orgs)
+
+            if start + window_capacity >= total_tokens:
+                break
+
+        # Дедупликация с сохранением порядка
+        seen: set[str] = set()
+        unique: list[str] = []
+        for org in all_orgs:
+            if org not in seen:
+                seen.add(org)
+                unique.append(org)
+        return unique
+
+    def _predict_window(self, text: str) -> list[str]:
+        """Предсказание для одного окна текста (≤ max_len токенов)."""
         enc = self._tokenizer(
-            texts,
+            [text],
             return_tensors="np",
             padding="max_length",
             max_length=self._max_len,
@@ -244,15 +296,10 @@ class NerClient:
             },
         )
 
-        logits = outputs[0]                   # (batch, seq, 9)
-        label_ids = logits.argmax(axis=-1)    # (batch, seq)
+        logits = outputs[0]                   # (1, seq, 9)
+        label_ids = logits.argmax(axis=-1)    # (1, seq)
 
-        results: list[list[str]] = []
-        for i, input_ids_row in enumerate(enc["input_ids"]):
-            tokens = self._tokenizer.convert_ids_to_tokens(input_ids_row)
-            orgs = _extract_orgs(
-                tokens, label_ids[i].tolist(), self._b_entity, self._i_entity
-            )
-            results.append(orgs)
-
-        return results
+        tokens = self._tokenizer.convert_ids_to_tokens(enc["input_ids"][0])
+        return _extract_orgs(
+            tokens, label_ids[0].tolist(), self._b_entity, self._i_entity
+        )

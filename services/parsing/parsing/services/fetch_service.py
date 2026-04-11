@@ -94,6 +94,10 @@ class FetchService:
             await FetchRunRepository(session).finish(
                 run.id, status=run_status, stats=stats, error=error_msg
             )
+            # Сохраняем обновления конфига парсера (например, min_id для Telegram)
+            if parser.config_updates:
+                await SourceRepository(session).update_config(source_id, parser.config_updates)
+                logger.info("source_config_updated", source_id=source_id, updates=parser.config_updates)
 
         logger.info("fetch_done", source_id=source_id, status=run_status, **stats)
         return stats

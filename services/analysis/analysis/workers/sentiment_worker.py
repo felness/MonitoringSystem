@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from analysis.sentiment.client import SentimentClient, SentimentResult
+from shared.circuit_breaker import CircuitBreaker
 from shared.db.models import Company, CompanyAlias, NewsSentiment
 from shared.logging import get_logger
 
@@ -138,6 +139,9 @@ class SentimentWorker:
         self._batch_size = batch_size
         self._gigachat_threshold = gigachat_threshold
         self._semaphore = asyncio.Semaphore(gigachat_concurrency)
+        self._breaker = CircuitBreaker(
+            name="gigachat-sentiment", failure_threshold=3, recovery_timeout=60.0,
+        )
         self._llm: GigaChat | None = None
         self._task: asyncio.Task | None = None
         self._running = False
@@ -253,11 +257,17 @@ class SentimentWorker:
 
     async def _resolve_ambiguous(self, ambiguous: list[tuple[int, _PendingItem]]) -> None:
         """Уточняет тональность для неоднозначных случаев через GigaChat."""
+        if not self._breaker.allow_request():
+            logger.warning("sentiment_gigachat_circuit_open", phase="resolve_ambiguous")
+            return
+
         chunks = [
             ambiguous[i: i + self._gigachat_chunk_size]
             for i in range(0, len(ambiguous), self._gigachat_chunk_size)
         ]
         for chunk in chunks:
+            if not self._breaker.allow_request():
+                break
             items_text = "\n".join(
                 f"{n + 1}. Компания: {list(item.company_names)[0]}. Текст: {item.analyzed_text[:300]}"
                 for n, (_, item) in enumerate(chunk)
@@ -275,6 +285,7 @@ class SentimentWorker:
                 raw = response.content.strip()
                 raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.DOTALL)
                 mapping: dict[str, str] = json.loads(raw)
+                self._breaker.record_success()
                 for n, (_, item) in enumerate(chunk):
                     val = mapping.get(str(n + 1), "").lower()
                     if val in ("positive", "negative", "neutral"):
@@ -282,15 +293,22 @@ class SentimentWorker:
                         item.score = 0.75
                         item.method = _METHOD_GIGACHAT
             except Exception as e:
+                self._breaker.record_failure()
                 logger.warning("sentiment_gigachat_resolve_failed", error=str(e))
 
     async def _assign_risk_categories(self, negative: list[tuple[int, _PendingItem]]) -> None:
         """Определяет категорию риска для негативных новостей через GigaChat."""
+        if not self._breaker.allow_request():
+            logger.warning("sentiment_gigachat_circuit_open", phase="risk_categories")
+            return
+
         chunks = [
             negative[i: i + self._gigachat_chunk_size]
             for i in range(0, len(negative), self._gigachat_chunk_size)
         ]
         for chunk in chunks:
+            if not self._breaker.allow_request():
+                break
             items_text = "\n".join(
                 f"{n + 1}. Компания: {list(item.company_names)[0]}. Текст: {item.analyzed_text[:300]}"
                 for n, (_, item) in enumerate(chunk)
@@ -308,10 +326,12 @@ class SentimentWorker:
                 raw = response.content.strip()
                 raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.DOTALL)
                 mapping: dict[str, str] = json.loads(raw)
+                self._breaker.record_success()
                 for n, (_, item) in enumerate(chunk):
                     val = mapping.get(str(n + 1), "none").lower()
                     item.risk_category = val if val in _RISK_CATEGORIES else "none"
             except Exception as e:
+                self._breaker.record_failure()
                 logger.warning("sentiment_gigachat_risk_failed", error=str(e))
 
     # ── БД ───────────────────────────────────────────────────────────────────
