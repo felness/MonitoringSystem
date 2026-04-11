@@ -59,19 +59,19 @@ def _select_providers() -> list[str | tuple]:
 def _load_entity_label_ids(labels_path: Path) -> tuple[set[int], set[int]]:
     """Читает labels.json и возвращает (b_entity_ids, i_entity_ids).
 
-    Принимает оба тега B-ORG и B-LOC, так как мультиязычная модель
-    Davlan/bert-base-multilingual-cased-ner-hrl часто тегирует русские
-    организации как LOC вместо ORG.
+    Используем только B-ORG / I-ORG: принятие B-LOC давало слишком много
+    ложных срабатываний на географические названия (страны, регионы, города),
+    которые в реальных новостях часто встречаются в контексте упоминания компаний.
     """
     with open(labels_path, encoding="utf-8") as f:
         id2label: dict[str, str] = json.load(f)
     b_ids = {
         int(k) for k, v in id2label.items()
-        if v.startswith("B-ORG") or v.startswith("B-LOC")
+        if v.startswith("B-ORG")
     }
     i_ids = {
         int(k) for k, v in id2label.items()
-        if v.startswith("I-ORG") or v.startswith("I-LOC")
+        if v.startswith("I-ORG")
     }
     return b_ids, i_ids
 
