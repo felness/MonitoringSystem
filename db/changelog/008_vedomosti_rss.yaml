@@ -1,0 +1,15 @@
+databaseChangeLog:
+  - changeSet:
+      id: 008-vedomosti-rss
+      author: fltww
+      changes:
+        - sql:
+            sql: |
+              UPDATE source SET
+                type = 'rss',
+                config = '{
+                  "urls": ["https://www.vedomosti.ru/rss/news"],
+                  "follow_links": false,
+                  "lang": "ru"
+                }'::jsonb
+              WHERE name = 'Ведомости';

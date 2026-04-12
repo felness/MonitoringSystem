@@ -1,0 +1,10 @@
+databaseChangeLog:
+  - changeSet:
+      id: 004-source-unique-name
+      author: fltww
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            sql: |
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_source_name ON source (name);

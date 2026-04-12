@@ -1,0 +1,245 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001-extensions
+      author: fltww
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            sql: |
+              CREATE EXTENSION IF NOT EXISTS pgcrypto;
+              CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+  - changeSet:
+      id: 001-company
+      author: fltww
+      changes:
+        - createTable:
+            tableName: company
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: inn, type: "VARCHAR(12)", constraints: { nullable: false, unique: true } }
+              - column: { name: name, type: TEXT, constraints: { nullable: false } }
+              - column: { name: name_norm, type: TEXT }
+              - column: { name: is_active, type: BOOLEAN, defaultValueBoolean: true, constraints: { nullable: false } }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+
+  - changeSet:
+      id: 001-company-alias
+      author: fltww
+      changes:
+        - createTable:
+            tableName: company_alias
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column:
+                  name: company_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: company
+                    referencedColumnNames: id
+                    foreignKeyName: fk_company_alias_company
+                    deleteCascade: true
+              - column: { name: alias, type: TEXT, constraints: { nullable: false } }
+              - column: { name: alias_norm, type: TEXT }
+              - column: { name: type, type: TEXT }
+              - column: { name: weight, type: INT, defaultValueNumeric: 1, constraints: { nullable: false } }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - addUniqueConstraint:
+            tableName: company_alias
+            columnNames: company_id, alias
+            constraintName: uq_company_alias_company_alias
+
+  - changeSet:
+      id: 001-source
+      author: fltww
+      changes:
+        - createTable:
+            tableName: source
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: name, type: TEXT, constraints: { nullable: false } }
+              - column: { name: type, type: TEXT, constraints: { nullable: false } }
+              - column: { name: base_url, type: TEXT }
+              - column: { name: is_active, type: BOOLEAN, defaultValueBoolean: true, constraints: { nullable: false } }
+              - column: { name: fetch_interval_sec, type: INT, defaultValueNumeric: 300, constraints: { nullable: false } }
+              - column: { name: config, type: JSONB, defaultValueComputed: "'{}'::jsonb", constraints: { nullable: false } }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+              - column: { name: updated_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              DO $$
+              BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_source_type') THEN
+                  ALTER TABLE source ADD CONSTRAINT chk_source_type CHECK (type IN ('rss','html','telegram','api'));
+                END IF;
+              END$$;
+
+  - changeSet:
+      id: 001-raw-item
+      author: fltww
+      changes:
+        - createTable:
+            tableName: raw_item
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column:
+                  name: source_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: source
+                    referencedColumnNames: id
+                    foreignKeyName: fk_raw_item_source
+                    deleteCascade: true
+              - column: { name: external_id, type: TEXT }
+              - column: { name: url, type: TEXT }
+              - column: { name: fetched_at, type: TIMESTAMPTZ, constraints: { nullable: false } }
+              - column: { name: payload, type: JSONB, defaultValueComputed: "'{}'::jsonb", constraints: { nullable: false } }
+              - column: { name: content, type: BYTEA }
+              - column: { name: http_status, type: INT }
+              - column: { name: checksum, type: TEXT }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - createIndex:
+            tableName: raw_item
+            indexName: idx_raw_item_source_fetched
+            columns:
+              - column: { name: source_id }
+              - column: { name: fetched_at, descending: true }
+        - addUniqueConstraint:
+            tableName: raw_item
+            columnNames: source_id, external_id
+            constraintName: uq_raw_item_source_external
+        - addUniqueConstraint:
+            tableName: raw_item
+            columnNames: source_id, url
+            constraintName: uq_raw_item_source_url
+
+  - changeSet:
+      id: 001-news-item
+      author: fltww
+      changes:
+        - createTable:
+            tableName: news_item
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column:
+                  name: source_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: source
+                    referencedColumnNames: id
+                    foreignKeyName: fk_news_item_source
+                    deleteCascade: true
+              - column:
+                  name: raw_item_id
+                  type: BIGINT
+                  constraints:
+                    nullable: true
+                    referencedTableName: raw_item
+                    referencedColumnNames: id
+                    foreignKeyName: fk_news_item_raw
+                    deleteCascade: false
+              - column: { name: url, type: TEXT }
+              - column: { name: canonical_url, type: TEXT }
+              - column: { name: title, type: TEXT }
+              - column: { name: text, type: TEXT, constraints: { nullable: false } }
+              - column: { name: lang, type: "VARCHAR(8)" }
+              - column: { name: author, type: TEXT }
+              - column: { name: published_at, type: TIMESTAMPTZ }
+              - column: { name: collected_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+              - column: { name: url_hash, type: TEXT }
+              - column: { name: text_hash, type: TEXT }
+              - column: { name: simhash, type: BIGINT }
+              - column: { name: is_deleted, type: BOOLEAN, defaultValueBoolean: false, constraints: { nullable: false } }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - createIndex:
+            tableName: news_item
+            indexName: idx_news_item_published
+            columns:
+              - column: { name: published_at, descending: true }
+        - createIndex:
+            tableName: news_item
+            indexName: idx_news_item_source_published
+            columns:
+              - column: { name: source_id }
+              - column: { name: published_at, descending: true }
+        - createIndex:
+            tableName: news_item
+            indexName: idx_news_item_text_hash
+            columns:
+              - column: { name: text_hash }
+
+  - changeSet:
+      id: 001-news-company-link
+      author: fltww
+      changes:
+        - createTable:
+            tableName: news_company_link
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column:
+                  name: news_item_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: news_item
+                    referencedColumnNames: id
+                    foreignKeyName: fk_ncl_news
+                    deleteCascade: true
+              - column:
+                  name: company_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: company
+                    referencedColumnNames: id
+                    foreignKeyName: fk_ncl_company
+                    deleteCascade: true
+              - column: { name: method, type: TEXT, constraints: { nullable: false } }
+              - column: { name: confidence, type: "NUMERIC(4,3)", constraints: { nullable: false } }
+              - column: { name: evidence, type: JSONB, defaultValueComputed: "'{}'::jsonb", constraints: { nullable: false } }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - addUniqueConstraint:
+            tableName: news_company_link
+            columnNames: news_item_id, company_id
+            constraintName: uq_news_company_link
+        - createIndex:
+            tableName: news_company_link
+            indexName: idx_ncl_company_time
+            columns:
+              - column: { name: company_id }
+              - column: { name: created_at, descending: true }
+
+  - changeSet:
+      id: 001-source-fetch-run
+      author: fltww
+      changes:
+        - createTable:
+            tableName: source_fetch_run
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column:
+                  name: source_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: source
+                    referencedColumnNames: id
+                    foreignKeyName: fk_sfr_source
+                    deleteCascade: true
+              - column: { name: started_at, type: TIMESTAMPTZ, constraints: { nullable: false } }
+              - column: { name: finished_at, type: TIMESTAMPTZ }
+              - column: { name: status, type: TEXT, constraints: { nullable: false } }
+              - column: { name: stats, type: JSONB, defaultValueComputed: "'{}'::jsonb", constraints: { nullable: false } }
+              - column: { name: error, type: TEXT }
+        - createIndex:
+            tableName: source_fetch_run
+            indexName: idx_sfr_source_started
+            columns:
+              - column: { name: source_id }
+              - column: { name: started_at, descending: true }

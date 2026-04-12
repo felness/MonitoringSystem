@@ -1,0 +1,13 @@
+# Vite
+dist
+dist-ssr
+.vite
+*.local
+
+# Tests / tooling cache
+coverage
+.eslintcache
+*.tsbuildinfo
+
+# Dependencies (also ignored from repo root)
+node_modules

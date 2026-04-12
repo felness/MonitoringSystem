@@ -1,0 +1,37 @@
+databaseChangeLog:
+  - changeSet:
+      id: 006-user-company
+      author: fltww
+      changes:
+        - createTable:
+            tableName: user_company
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column:
+                  name: user_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: app_user
+                    referencedColumnNames: id
+                    foreignKeyName: fk_user_company_user
+                    deleteCascade: true
+              - column:
+                  name: company_id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+                    referencedTableName: company
+                    referencedColumnNames: id
+                    foreignKeyName: fk_user_company_company
+                    deleteCascade: true
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - addUniqueConstraint:
+            tableName: user_company
+            columnNames: user_id, company_id
+            constraintName: uq_user_company
+        - createIndex:
+            tableName: user_company
+            indexName: idx_user_company_user
+            columns:
+              - column: { name: user_id }

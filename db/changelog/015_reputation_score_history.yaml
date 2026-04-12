@@ -1,0 +1,21 @@
+databaseChangeLog:
+  - changeSet:
+      id: 015-reputation-score-history
+      author: fltww
+      changes:
+        - sql:
+            sql: |
+              CREATE TABLE company_reputation_score_history (
+                id               BIGSERIAL    PRIMARY KEY,
+                company_id       BIGINT       NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+                score            NUMERIC(6,2) NOT NULL,
+                positive_count   INT          NOT NULL DEFAULT 0,
+                negative_count   INT          NOT NULL DEFAULT 0,
+                neutral_count    INT          NOT NULL DEFAULT 0,
+                news_count       INT          NOT NULL DEFAULT 0,
+                window_days      INT          NOT NULL DEFAULT 30,
+                calculated_at    TIMESTAMPTZ  NOT NULL DEFAULT now()
+              );
+
+              CREATE INDEX idx_rep_score_hist_company_time
+                ON company_reputation_score_history (company_id, calculated_at DESC);

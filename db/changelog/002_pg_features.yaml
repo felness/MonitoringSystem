@@ -1,0 +1,53 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002-company-trgm-indexes
+      author: fltww
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              CREATE INDEX IF NOT EXISTS idx_company_name_trgm ON company USING gin (name gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_company_alias_alias_trgm ON company_alias USING gin (alias gin_trgm_ops);
+
+  - changeSet:
+      id: 002-news-partial-unique-url-hash
+      author: fltww
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            sql: |
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_news_item_url_hash ON news_item (url_hash) WHERE url_hash IS NOT NULL;
+
+  - changeSet:
+      id: 002-news-fts
+      author: fltww
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              ALTER TABLE news_item ADD COLUMN IF NOT EXISTS text_tsv tsvector;
+
+              CREATE OR REPLACE FUNCTION news_item_tsvector_update()
+              RETURNS TRIGGER AS $$
+              BEGIN
+                NEW.text_tsv =
+                  setweight(to_tsvector('simple', coalesce(NEW.title,'')), 'A') ||
+                  setweight(to_tsvector('simple', coalesce(NEW.text,'')), 'B');
+                RETURN NEW;
+              END;
+              $$ LANGUAGE plpgsql;
+
+              DO $$
+              BEGIN
+                IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='news_item') THEN
+                  DROP TRIGGER IF EXISTS trg_news_item_tsv ON news_item;
+                  CREATE TRIGGER trg_news_item_tsv
+                  BEFORE INSERT OR UPDATE OF title, text ON news_item
+                  FOR EACH ROW EXECUTE FUNCTION news_item_tsvector_update();
+                END IF;
+              END$$;
+
+              CREATE INDEX IF NOT EXISTS idx_news_item_text_tsv ON news_item USING gin (text_tsv);

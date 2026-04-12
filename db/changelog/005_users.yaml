@@ -1,0 +1,52 @@
+databaseChangeLog:
+  - changeSet:
+      id: 005-app-user
+      author: fltww
+      changes:
+        - createTable:
+            tableName: app_user
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: email, type: TEXT, constraints: { nullable: false, unique: true } }
+              - column: { name: password_hash, type: TEXT, constraints: { nullable: false } }
+              - column:
+                  name: account_type
+                  type: TEXT
+                  constraints: { nullable: false }
+              - column: { name: first_name, type: TEXT }
+              - column: { name: last_name, type: TEXT }
+              - column: { name: patronymic, type: TEXT }
+              - column: { name: phone, type: "VARCHAR(20)" }
+              - column: { name: company_name, type: TEXT }
+              - column: { name: inn, type: "VARCHAR(12)" }
+              - column: { name: ogrn, type: "VARCHAR(15)" }
+              - column: { name: kpp, type: "VARCHAR(9)" }
+              - column: { name: legal_address, type: TEXT }
+              - column: { name: contact_person, type: TEXT }
+              - column: { name: position, type: TEXT }
+              - column: { name: is_email_verified, type: BOOLEAN, defaultValueBoolean: false, constraints: { nullable: false } }
+              - column: { name: email_verification_token, type: TEXT }
+              - column: { name: email_verification_sent_at, type: TIMESTAMPTZ }
+              - column: { name: is_active, type: BOOLEAN, defaultValueBoolean: true, constraints: { nullable: false } }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+              - column: { name: updated_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              DO $$
+              BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_user_account_type') THEN
+                  ALTER TABLE app_user ADD CONSTRAINT chk_user_account_type CHECK (account_type IN ('individual','legal_entity'));
+                END IF;
+              END$$;
+        - createIndex:
+            tableName: app_user
+            indexName: idx_app_user_email
+            columns:
+              - column: { name: email }
+        - createIndex:
+            tableName: app_user
+            indexName: idx_app_user_verification_token
+            columns:
+              - column: { name: email_verification_token }

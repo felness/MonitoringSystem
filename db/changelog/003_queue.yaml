@@ -1,0 +1,30 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003-task-queue
+      author: fltww
+      changes:
+        - createTable:
+            tableName: task_queue
+            columns:
+              - column: { name: id, type: BIGSERIAL, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: type, type: TEXT, constraints: { nullable: false } }
+              - column: { name: payload, type: JSONB, constraints: { nullable: false } }
+              - column: { name: status, type: TEXT, defaultValueComputed: "'new'", constraints: { nullable: false } }
+              - column: { name: priority, type: INT, defaultValueNumeric: 100, constraints: { nullable: false } }
+              - column: { name: run_after, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+              - column: { name: attempts, type: INT, defaultValueNumeric: 0, constraints: { nullable: false } }
+              - column: { name: locked_by, type: TEXT }
+              - column: { name: locked_at, type: TIMESTAMPTZ }
+              - column: { name: created_at, type: TIMESTAMPTZ, defaultValueComputed: "NOW()", constraints: { nullable: false } }
+        - createIndex:
+            tableName: task_queue
+            indexName: idx_task_queue_ready
+            columns:
+              - column: { name: status }
+              - column: { name: run_after }
+              - column: { name: priority }
+        - sql:
+            splitStatements: true
+            stripComments: true
+            sql: |
+              CREATE INDEX IF NOT EXISTS idx_task_queue_locked ON task_queue (locked_at) WHERE status = 'running';

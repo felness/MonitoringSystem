@@ -1,0 +1,23 @@
+databaseChangeLog:
+  - changeSet:
+      id: 013-news-sentiment
+      author: fltww
+      changes:
+        - sql:
+            sql: |
+              CREATE TABLE news_sentiment (
+                id             BIGSERIAL PRIMARY KEY,
+                news_item_id   BIGINT      NOT NULL REFERENCES news_item(id)  ON DELETE CASCADE,
+                company_id     BIGINT      NOT NULL REFERENCES company(id)    ON DELETE CASCADE,
+                label          TEXT        NOT NULL,   -- positive / negative / neutral
+                score          NUMERIC(5,4) NOT NULL,  -- уверенность модели 0..1
+                method         TEXT        NOT NULL,   -- model / gigachat
+                risk_category  TEXT,                   -- financial / legal / reputational / operational / none
+                analyzed_text  TEXT,                   -- фрагмент текста, на котором считался sentiment
+                created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+                CONSTRAINT uq_news_sentiment UNIQUE (news_item_id, company_id)
+              );
+
+              CREATE INDEX idx_news_sentiment_company ON news_sentiment (company_id);
+              CREATE INDEX idx_news_sentiment_label   ON news_sentiment (label);
+              CREATE INDEX idx_news_sentiment_created ON news_sentiment (created_at);
